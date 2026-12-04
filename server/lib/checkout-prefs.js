@@ -92,7 +92,9 @@ async function save(member, body) {
     if (inv && inv.type === 'carrier') memberSets.carrier = inv.carrier;
   }
   if (body.note !== undefined) {
-    const note = clip(body.note, 100);
+    // 2026-12-04：跟前台輸入框一樣 200 字；超過回錯誤，不再默默截斷。
+    if (body.note !== null && String(body.note).trim().length > 200) throw bad('BAD_NOTE', '備註最多 200 個字');
+    const note = clip(body.note, 200);
     if (note) next.note = note; else delete next.note;
   }
   if (body.pickup !== undefined) {

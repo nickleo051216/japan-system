@@ -24,8 +24,10 @@ export const loadCarts = () => GET('/api/v1/carts/admin-list?include_ordered=1')
  */
 export async function mountCarts(root, opts = {}) {
   const showPrice = session.can('order.read.price');
-  let stage = opts.stage || '';
-  let photoOnly = opts.only === 'photo';
+  // 採買清單自動更新時會重畫這個區塊：opts.state 記住使用者選的篩選，重畫後還是同一個。
+  const memo = opts.state || { stage: '', photoOnly: null };
+  let stage = opts.stage || memo.stage || '';
+  let photoOnly = memo.photoOnly === null || memo.photoOnly === undefined ? opts.only === 'photo' : memo.photoOnly;
   let data = opts.data || null;
   const search = h('input', { type: 'search', placeholder: '搜尋客人、會員編號、品名…', value: opts.q || '' });
   const chips = h('div', { class: 'chips' });
@@ -48,6 +50,7 @@ export async function mountCarts(root, opts = {}) {
   };
 
   const draw = () => {
+    memo.stage = stage; memo.photoOnly = photoOnly;
     const d = data;
     const items = d.items.filter((i) => (!photoOnly || i.source === 'image') && (!stage || i.stage === stage));
     chips.replaceChildren(

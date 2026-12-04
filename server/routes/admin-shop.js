@@ -81,12 +81,28 @@ post('/api/v1/settings/batch/update', async ({ actor, body }) => {
     sets.name = name;
   }
   if (body.close_at !== undefined) sets.close_at = isoOrNull(body.close_at, '截單');
+  // 2026-12-04：前台團卡的地區、採買／回台／出貨日、進度，開團後也要能改。
+  if (body.region !== undefined) {
+    const v = body.region === null ? null : String(body.region).trim().slice(0, 20) || null;
+    sets.region = v;
+  }
+  for (const [k, label] of [['buy_at', '採買日'], ['back_at', '回台日'], ['ship_at', '出貨日']]) {
+    if (body[k] === undefined) continue;
+    const v = body[k] === null ? null : String(body[k]).trim();
+    if (v && v.length > 20) throw err('BAD_DATE', `${label}最多 20 個字（例：12/10 或 12/10～12/12）`);
+    sets[k] = v || null;
+  }
+  if (body.stage !== undefined) {
+    const st = Number(body.stage);
+    if (!Number.isInteger(st) || st < 0 || st > 4) throw err('BAD_STAGE', '進度要是 0～4（0 收單中、1 採買中、2 回台中、3 出貨中、4 完成）');
+    sets.stage = st;
+  }
   const keys = Object.keys(sets);
-  if (!keys.length) throw err('BAD_REQUEST', '請帶要改的 name 或 close_at');
+  if (!keys.length) throw err('BAD_REQUEST', '請帶要改的欄位（name、close_at、region、buy_at、back_at、ship_at、stage）');
   await db.run(`UPDATE batches SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE batch = ?`,   // 欄名寫死
     ...keys.map((k) => sets[k]), b.batch);
   await audit.record({ actor: actor.line_user_id, action: 'batch.update', target: b.batch,
-    detail: { from: { name: b.name, close_at: b.close_at }, to: sets }, result: 'ok' });
+    detail: { from: Object.fromEntries(keys.map((k) => [k, b[k]])), to: sets }, result: 'ok' });
   return ok(await db.one('SELECT * FROM batches WHERE batch = ?', b.batch));
 });
 
@@ -139,7 +155,7 @@ get('/api/v1/broadcast/admin-list', async ({ actor, query }) => {
 get('/api/v1/broadcast/form-info', async ({ actor }) => {
   auth.requireCap(actor, 'broadcast');
   const [batch, table] = await Promise.all([
-    currentBatch().then((b) => (b ? db.one('SELECT batch, name, close_at FROM batches WHERE batch = ?', b) : null)),
+    currentBatch().then((b) => (b ? db.one('SELECT batch, name, close_at, region, buy_at, back_at, ship_at, stage FROM batches WHERE batch = ?', b) : null)),
     price.table(),
   ]);
   return ok({ batch: batch || null, price_max_jpy: table.length ? table[table.length - 1].jpy_taxed_max : null });

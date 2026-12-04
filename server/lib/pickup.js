@@ -31,12 +31,13 @@ function resolve(member, input) {
   const type = String(input.type || '');
   if (!['cvs', 'home'].includes(type)) throw bad('BAD_PICKUP', '寄送方式只能是超商（cvs）或宅配（home）');
   const m = member || {};
+  const recipient = clip(input.recipient, 30) || clip(m.recipient_name, 30) || clip(m.display_name, 30) || clip(m.nickname, 30);
 
   if (type === 'home') {
     const given = clip(input.addr, 200);
     const addr = given || clip(m.home_addr, 200);
     if (!addr) throw bad('PICKUP_INCOMPLETE', '宅配要填地址（會員資料裡也還沒有宅配地址）');
-    return { type: 'home', addr, from_default: !given };
+    return { type: 'home', addr, recipient, from_default: !given };
   }
 
   const givenStore = clip(input.store_name, 60) || clip(input.store_id, 30);
@@ -48,6 +49,7 @@ function resolve(member, input) {
     store_id: pick('store_id', 30),
     store_name: pick('store_name', 60),
     addr: pick('addr', 200),
+    recipient,
     from_default: !givenStore,
   };
   if (!out.store_name && !out.store_id) throw bad('PICKUP_INCOMPLETE', '超商取貨要選門市（會員資料裡也還沒有預設門市）');

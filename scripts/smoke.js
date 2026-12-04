@@ -2564,6 +2564,73 @@ const login = async (id) =>
     await B('POST', '/api/v1/cart/remove', { body: { cart_id: rec.json.data.cart_id } });
     }
 
+    {
+    section('2026-12-04 前後台資料同步：結帳金額保護、收件人、團卡、付款方式、付款期限、備註長度、ATM 欄位（024）');
+    // ① 結帳金額保護
+    const shopNow = (await B('GET', '/api/v1/home/summary')).json.data.shop;
+    const c1 = (await B('POST', '/api/v1/cart/add-text', { body: { name: '同步測試 金額保護', qty: 2, jpy_taxed: 1000 } })).json.data;
+    await B('POST', '/api/v1/cart/confirm', { body: { cart_ids: [c1.cart_id] } });
+    const sub = c1.price_twd * 2;
+    const free = shopNow.ship_free && shopNow.ship_free.cvs;
+    const fee = free !== null && free !== undefined && sub >= free ? 0 : shopNow.ship_fee.cvs;
+    const wrong = await B('POST', '/api/v1/orders/checkout', { body: { cart_ids: [c1.cart_id], pickup: { type: 'cvs' }, invoice: { type: 'carrier' }, expected_total: sub + fee - 35 } });
+    const d = wrong.json.error && wrong.json.error.details;
+    check('確認視窗的金額跟後端算的不一樣 → 409 PRICE_CHANGED，帶新的小計、運費、總額、每件單價', wrong.status === 409 && wrong.json.error.code === 'PRICE_CHANGED'
+      && d && d.total === sub + fee && d.subtotal === sub && d.ship_fee === fee && d.expected_total === sub + fee - 35
+      && d.items.length === 1 && d.items[0].unit_price_twd === c1.price_twd && /金額有更新/.test(wrong.json.error.message), wrong.json);
+    const still = (await B('GET', '/api/v1/cart/list')).json.data.find((c) => c.cart_id === c1.cart_id);
+    check('PRICE_CHANGED 時不建立訂單（購物車那件還在）', still && still.status === 'confirmed', still);
+    check('expected_total 不是數字 → BAD_EXPECTED_TOTAL', (await B('POST', '/api/v1/orders/checkout', { body: { cart_ids: [c1.cart_id], pickup: { type: 'cvs' }, expected_total: 'abc' } })).json.error?.code === 'BAD_EXPECTED_TOTAL');
+    // ② 收件人姓名
+    const up = (await B('POST', '/api/v1/me/update', { body: { recipient_name: '  王小美  ' } })).json.data;
+    check('/me/update 收 recipient_name（去掉前後空白），/me/profile 讀得回來', up.recipient_name === '王小美'
+      && (await B('GET', '/api/v1/me/profile')).json.data.recipient_name === '王小美', up);
+    check('收件人超過 30 字 → BAD_RECIPIENT', (await B('POST', '/api/v1/me/update', { body: { recipient_name: 'x'.repeat(31) } })).json.error?.code === 'BAD_RECIPIENT');
+    const okCo = await B('POST', '/api/v1/orders/checkout', { body: { cart_ids: [c1.cart_id], pickup: { type: 'cvs' }, invoice: { type: 'carrier' }, expected_total: sub + fee } });
+    check('金額一樣 → 結帳成功；訂單帶收件人（會員資料的）', okCo.status === 200 && okCo.json.data.total_twd === sub + fee && okCo.json.data.recipient_name === '王小美', okCo.json);
+    const c2 = (await B('POST', '/api/v1/cart/add-text', { body: { name: '同步測試 舊前台', qty: 1, jpy_taxed: 1000 } })).json.data;
+    await B('POST', '/api/v1/cart/confirm', { body: { cart_ids: [c2.cart_id] } });
+    const oldCo = await B('POST', '/api/v1/orders/checkout', { body: { cart_ids: [c2.cart_id], pickup: { type: 'cvs' }, invoice: { type: 'carrier' }, recipient_name: '代收 陳先生' } });
+    check('沒帶 expected_total（舊前台）照舊結帳；這張單可以指定別的收件人', oldCo.status === 200 && oldCo.json.data.recipient_name === '代收 陳先生', oldCo.json);
+    const ownerView = (await api('GET', `/api/v1/orders/detail?order_id=${okCo.json.data.order_id}`, { token: owner })).json.data;
+    check('後台訂單明細看得到收件人', ownerView.recipient_name === '王小美', ownerView.recipient_name);
+    for (const oid of [okCo.json.data.order_id, oldCo.json.data.order_id]) {
+      const od = (await api('GET', `/api/v1/orders/detail?order_id=${oid}`, { token: owner })).json.data;
+      await api('POST', '/api/v1/orders/quote', { token: owner, body: { order_id: oid, items: od.items.map((i) => ({ item_id: i.item_id, unit_price_twd: Number(i.unit_price_twd) || 300 })) } });
+    }
+    const srq = await B('POST', '/api/v1/ship-requests/create', { body: { kind: 'merge', order_ids: [okCo.json.data.order_id, oldCo.json.data.order_id], pickup: { type: 'home', addr: '新北市板橋區測試路 1 號' } } });
+    check('出貨申請的 pickup 帶收件人（沒帶就用會員資料的）', srq.status === 200 && srq.json.data.pickup && srq.json.data.pickup.recipient === '王小美', srq.json);
+    // ③ 團卡
+    const home1 = (await B('GET', '/api/v1/home/summary')).json.data;
+    const bt = home1.batch.batch;
+    const joinedSql = Number((await api('GET', '/api/v1/orders/list?limit=500', { token: owner })).json.data
+      .filter((o) => o.batch === bt && o.status !== '已取消').reduce((set, o) => set.add(o.line_user_id), new Set()).size);
+    check('home.batch 多 joined：本團已下單的不重複客人數', typeof home1.batch.joined === 'number' && home1.batch.joined === joinedSql && home1.batch.joined >= 1, [home1.batch.joined, joinedSql]);
+    const bu = await api('POST', '/api/v1/settings/batch/update', { token: owner, body: { batch: bt, region: '大阪', buy_at: '12/10～12/12', back_at: '12/13', ship_at: '12/16 起', stage: 2 } });
+    const home2 = (await B('GET', '/api/v1/home/summary')).json.data.batch;
+    check('後台改地區、採買／回台／出貨日、進度 → 前台團卡跟著變', bu.status === 200 && home2.region === '大阪' && home2.buy_at === '12/10～12/12'
+      && home2.back_at === '12/13' && home2.ship_at === '12/16 起' && home2.stage === 2, [bu.json, home2]);
+    check('進度超出 0～4 → BAD_STAGE', (await api('POST', '/api/v1/settings/batch/update', { token: owner, body: { batch: bt, stage: 5 } })).json.error?.code === 'BAD_STAGE');
+    check('小幫手不能改團卡 → 403', (await api('POST', '/api/v1/settings/batch/update', { token: helper, body: { batch: bt, stage: 1 } })).status === 403);
+    const fi = (await api('GET', '/api/v1/broadcast/form-info', { token: owner })).json.data.batch;
+    check('後台「改團名・日期・進度」視窗讀得到目前的值（form-info 帶 region、日期、stage）', fi.region === '大阪' && fi.stage === 2 && fi.ship_at === '12/16 起', fi);
+    await api('POST', '/api/v1/settings/batch/update', { token: owner, body: { batch: bt, stage: 0 } });
+    // ④ 付款方式、⑤ 付款期限
+    check('home.shop.payways_enabled：收款帳號填好就有 bank；綠界沒開通的測試庫沒有 credit', Array.isArray(home1.shop.payways_enabled)
+      && home1.shop.payways_enabled.includes('bank') === !!home1.shop.bank_ready && !home1.shop.payways_enabled.includes('atm'), home1.shop.payways_enabled);
+    check('payment_deadline_days 一定是數字（沒設定時用預設 2）', Number.isInteger(home1.shop.payment_deadline_days) && home1.shop.payment_deadline_days >= 1, home1.shop.payment_deadline_days);
+    // ⑦ 結帳偏好備註 200 字
+    const long = 'あ'.repeat(150);
+    const p1 = (await B('POST', '/api/v1/me/checkout-prefs', { body: { note: long } })).json.data;
+    check('結帳偏好備註 150 字整段存下來（以前 100 字就默默截斷）', p1.note === long, p1.note && p1.note.length);
+    check('超過 200 字 → BAD_NOTE（不默默截斷）', (await B('POST', '/api/v1/me/checkout-prefs', { body: { note: 'x'.repeat(201) } })).json.error?.code === 'BAD_NOTE');
+    await B('POST', '/api/v1/me/checkout-prefs', { body: { note: null } });
+    // ⑧ 對帳單 ATM 欄位
+    const sts = (await B('GET', '/api/v1/statements/list')).json.data.statements;
+    check('對帳單多 v_bank、v_expire_at（ATM 開通前是 null）', sts.length > 0 && sts.every((x) => 'v_bank' in x && 'v_expire_at' in x), sts[0]);
+    await B('POST', '/api/v1/me/update', { body: { recipient_name: '' } });
+    }
+
     // 「還沒開團」只會發生在全新的資料庫（示範資料一定有團），所以另開一個空的資料庫測。
     section('還沒開團：開喊單順便開團（全新資料庫）');
     const FRESH_PORT = PORT + 8;

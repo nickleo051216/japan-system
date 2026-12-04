@@ -146,7 +146,8 @@ async function handleApi(req, res) {
     // 沒帶 status 的才是沒預期到的例外，一律收斂：I-03 規定使用者不該看到技術細節。
     if (e.status) {
       if (e.status >= 500) console.error('[error]', pathname, e.code, e.message);
-      return httpLib.send(res, e.status, httpLib.fail(e.code || 'ERROR', e.message));
+      // e.details：409 PRICE_CHANGED 之類要讓畫面直接用的資料（新金額）。一樣是我們自己組的，不含技術細節。
+      return httpLib.send(res, e.status, httpLib.fail(e.code || 'ERROR', e.message, e.details));
     }
     console.error('[error]', pathname, e);
     return httpLib.send(res, 500, httpLib.fail('INTERNAL', '系統忙碌中，稍後再試'));

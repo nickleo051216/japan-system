@@ -19,7 +19,7 @@ const TYPE_ZH = { cvs: '超商', home: '宅配' };
 function pickupLine(r) {
   const f = r.fee_plan;
   const where = r.pickup_text
-    ? h('span', {}, h('b', {}, '客人選的寄送方式：'), r.pickup_text, r.pickup && r.pickup.from_default ? h('span', { class: 'tiny muted' }, '（會員預設）') : null)
+    ? h('span', {}, h('b', {}, '客人選的寄送方式：'), r.pickup_text, r.pickup && r.pickup.recipient ? `・收件人 ${r.pickup.recipient}` : '', r.pickup && r.pickup.from_default ? h('span', { class: 'tiny muted' }, '（會員預設）') : null)
     : h('span', { class: 'muted' }, '寄送方式：沿用訂單原本的');
   let fee = null;
   if (f && 'to_twd' in f) {

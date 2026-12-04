@@ -447,6 +447,19 @@ BASE=https://<部署網址>/api/v1 node scripts/buyer-contract.test.js
 
 ---
 
+## 4.6 v2.0 變更（2026-12-04，前後台資料同步全面檢查；024）
+
+| # | 變更 | 端點 | 前台要做 |
+|---|---|---|---|
+| 1 | **結帳金額保護**：`/orders/checkout` 收選填 `expected_total`（確認視窗上給客人看的總額）。跟後端算的不一樣 → `409 PRICE_CHANGED`，**不建立訂單**，`error.details` = `{ expected_total, subtotal, ship_fee, total, items:[{ cart_id, name, qty, unit_price_twd }] }`，`error.message` 是一句可以直接顯示的話。沒帶 `expected_total` 照舊 | 18 | **要接**：結帳時帶 `expected_total`；收到 `PRICE_CHANGED` 用 `details` 更新確認視窗，請客人再按一次 |
+| 2 | **收件人姓名**（024）：`/me/update` 收 `recipient_name`（最多 30 字，`""` 清掉）；`/me/profile` 回 `recipient_name`（沒填是 `null`）。`/orders/checkout` 收選填 `recipient_name`（這張單寄給別人時用），沒帶用會員的，再沒有用 `display_name`；Order 多 `recipient_name`。`/ship-requests/create` 的 `pickup` 可以帶 `recipient`，回傳的 `pickup.recipient` 一定有值 | 1、2、18、19、20、30 | **要接**：「收件地址」表單的收件人欄位存到 `recipient_name` |
+| 3 | **團卡**：`home.batch` 多 `joined`（本團已下單、沒取消的不重複客人數）。`stage` 0～4 現在後台改得了（0 收單中、1 日本採買中、2 回台中、3 台灣出貨中、4 這團完成）；`region`、`buy_at`、`back_at`、`ship_at` 開團後也改得了 | 3 | **要接**：「N 人已下單」用 `joined`；進度條照 `stage` |
+| 4 | **付款方式**：`home.shop.payways_enabled`，例如 `["bank"]`、`["bank","credit"]`。`bank` = 收款帳號填好；`credit` = 綠界開通（測試環境只給店家自己的帳號）。ATM 還沒開通，不會出現 | 3 | **要接**：只顯示這裡有的付款方式 |
+| 5 | **付款期限**：`home.shop.payment_deadline_days` 沒設定時回預設 `2`，不會是 `null` | 3 | 可以拿掉 null 的判斷 |
+| 6 | **結帳偏好備註**：`/me/checkout-prefs` 的 `note` 上限改成 200 字（跟前台輸入框一樣），超過回 `400 BAD_NOTE`，不再默默截到 100 字 | 42、43 | 不用改 |
+| 7 | **對帳單**：Statement 多 `v_bank`、`v_expire_at`（ATM 開通前都是 `null`） | 24 | 不用改（`M.stmt` 本來就有讀） |
+| 8 | 錯誤回應可以多一個 `error.details`（目前只有 `PRICE_CHANGED` 用） | 全部 | 不認得的欄位忽略即可 |
+
 ## 4.7 v1.9 後台變更（2026-12-04，周小姐手機實測；023）
 
 **前台不用改**，買家端點和形狀都沒變。這次只動後台 API（記在這裡讓兩邊知道）：

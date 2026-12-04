@@ -48,6 +48,7 @@ const REQUIRED_TABLES = [
 const REQUIRED_COLUMNS = [
   { table: 'cart_items', column: 'ocr_attempts', migration: '006_ocr_pipeline.sql', feature: '拍照辨識領不到工作' },
   { table: 'members', column: 'member_no', migration: '007_member_no.sql', feature: '會員編號與後台成員管理' },
+  { table: 'members', column: 'recipient_name', migration: '024_recipient_name.sql', feature: '收件人姓名（客人資料、結帳、出貨申請）' },
   { table: 'listing_drafts', column: 'purpose', migration: '023_purchase_photo.sql', feature: '掃標籤・登記採買的「📷 拍商品」AI 自動填品名' },
 ];
 

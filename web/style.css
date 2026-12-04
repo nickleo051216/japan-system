@@ -449,3 +449,6 @@ details.listing[open] > summary h2::before { content: '▾ '; }
 .scan-shot { display: flex; gap: 10px; align-items: center; padding: 10px; margin: -4px 0 12px; border: 1px solid var(--line); border-radius: 14px; background: #fffdf8; }
 .scan-shot img { width: 64px; height: 64px; object-fit: cover; border-radius: 10px; border: 1px solid var(--line); flex: none; }
 .spinner.sm { display: inline-block; width: 12px; height: 12px; border-width: 2px; vertical-align: -2px; }
+
+/* 2026-12-04 自動更新：頁首「更新於 hh:mm」 */
+.live-stamp { align-self: center; white-space: nowrap; }
