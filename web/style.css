@@ -422,3 +422,30 @@ details.listing[open] > summary h2::before { content: '▾ '; }
 .wr-body .btn { justify-self: start; }
 .scan-pick { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 12px; }
 .scan-pick:empty { display: none; }
+
+/* ---- 2026-12-04 周小姐手機實測 ---- */
+/* 照片喊單採買：兩個上傳入口標題旁的說明＋小示意圖 */
+.up-head { flex-wrap: wrap; row-gap: 6px; }
+.up-what { display: inline-flex; align-items: center; gap: 10px; font-size: 12px; line-height: 1.4; color: var(--ink-soft); }
+.up-what b { color: var(--ink); font-size: 13px; }
+.ud { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.ud i { font-style: normal; }
+.ud-grid { display: grid; grid-template-columns: repeat(2, 9px); gap: 2px; }
+.ud-ph { display: block; width: 9px; height: 9px; border-radius: 2px; background: #e9d7b0; border: 1px solid #d9c18c; }
+.ud-arrow { color: var(--ink-soft); font-size: 11px; }
+.ud-box { display: inline-block; min-width: 22px; padding: 1px 5px; border-radius: 6px; border: 1.5px solid var(--brick); color: var(--brick); font-size: 10px; font-weight: 700; text-align: center; }
+.ud.many { flex-direction: column; align-items: flex-start; gap: 2px; }
+.ud-pair { display: inline-flex; align-items: center; gap: 3px; }
+.ud.many .ud-box { min-width: 14px; padding: 0 3px; }
+
+/* 連線採買清單裡的客人購物車：一眼看出能不能買 */
+.cart-legend .tag { font-size: 11px; }
+.cart-row.hold { opacity: .92; }
+.cart-row .tag.stage { font-weight: 750; }
+.ok-ink { color: var(--green); }
+.chips .chip.cart-chip:not(.on) { border-style: dashed; }
+
+/* 掃標籤：拍商品的照片和辨識狀態 */
+.scan-shot { display: flex; gap: 10px; align-items: center; padding: 10px; margin: -4px 0 12px; border: 1px solid var(--line); border-radius: 14px; background: #fffdf8; }
+.scan-shot img { width: 64px; height: 64px; object-fit: cover; border-radius: 10px; border: 1px solid var(--line); flex: none; }
+.spinner.sm { display: inline-block; width: 12px; height: 12px; border-width: 2px; vertical-align: -2px; }

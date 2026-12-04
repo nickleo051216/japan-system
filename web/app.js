@@ -111,9 +111,7 @@ const ROUTES = [
   { path: 'helper', title: '小幫手批次請款', cap: 'procurement.write', mod: () => import('./views/helper.js'),
     sub: '採買完一批一起拍收據請款，送給代購主核對。' },
   { path: 'board', title: '連線採買清單', cap: 'procurement.read', mod: () => import('./views/board.js'),
-    sub: '看照片、對款式、確認數量，一單一單帶回家。' },
-  { path: 'carts', title: '客人購物車', cap: 'order.read', mod: () => import('./views/carts.js'),
-    sub: '客人還沒結帳的拍照下單、＋1。AI 沒認出來的拍照下單可以直接在這裡報價。' },
+    sub: '看照片、對款式、確認數量，一單一單帶回家。客人購物車裡還沒結帳的東西，也在「🛒 客人購物車」看得到。' },
   { path: 'wishes', title: '許願報價與回覆', cap: 'order.read', mod: () => import('./views/wishes.js'),
     sub: '找到可採購商品、先報價，再確認客人的購買意願。' },
   { path: 'wish-rank', title: '許願與＋1 排行', cap: 'order.read', mod: () => import('./views/wish-rank.js'),
@@ -442,6 +440,11 @@ async function route() {
   // 換頁時把上一頁開著的視窗收掉 —— 不然它會蓋在新頁面上，按什麼都沒反應。
   closeModal();
   const { path, query } = parseHash();
+  // 2026-12-04：「客人購物車」頁籤併進「連線採買清單」。舊連結（LINE 訊息、書籤）轉過去。
+  if (path === 'carts') {
+    location.hash = '#/board?' + new URLSearchParams({ f: 'carts', ...(query.only ? { only: query.only } : {}) });
+    return;
+  }
   const r = ROUTES.find((x) => x.path === path) || ROUTES[0];
   if (!session.can(r.cap)) {
     const first = ROUTES.find((x) => session.can(x.cap));

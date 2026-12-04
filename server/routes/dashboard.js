@@ -101,7 +101,8 @@ get('/api/v1/dashboard/summary', async ({ actor, query }) => {
         WHERE source = 'image' AND status IN ('pending','confirmed') AND price_twd IS NULL
           AND created_at > now() - interval '60 days'
           AND (ocr_attempts >= 5 OR ai_confidence <> 'low' OR image_url IS NULL OR created_at < now() - interval '15 minutes')`)).n);
-    if (pq && auth.can(actor, 'order.write')) todo.push({ urgency: 2, kind: 'cart_quote', title: `${pq} 件拍照下單等你報價`, body: 'AI 沒認出價格，客人在購物車等', link: '#/carts?only=photo' });
+    // 2026-12-04：報價只有店主能用；「客人購物車」併進「連線採買清單」，連到那裡的「客人購物車」篩選。
+    if (pq && actor && actor.role === 'owner') todo.push({ urgency: 2, kind: 'cart_quote', title: `${pq} 件拍照下單等你報價`, body: 'AI 沒認出價格，客人在購物車等', link: '#/board?f=carts&only=photo' });
   } catch (e) { console.warn('[dashboard] 讀不到拍照下單：', e.message); }
   // AI 辨識的燈號（2026-11-26）：n8n 叫 OpenRouter 失敗、或有拍照下單卡超過 15 分鐘，就放進「今天要處理」。
   let aiOcr = null;

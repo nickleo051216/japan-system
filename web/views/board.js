@@ -1,4 +1,6 @@
 import { GET, POST, h, nt, jpy, pct, toast, fail, modal, session } from '../app.js';
+import { compressImage } from './shop.js';
+import { loadCarts, mountCarts } from './carts.js';
 
 /**
  * 連線採買清單（2026-11-25 照周小姐影片 3；原「現場採購看板」）。
@@ -6,6 +8,11 @@ import { GET, POST, h, nt, jpy, pct, toast, fail, modal, session } from '../app.
  * 上面 3 個數字（還要買幾件、已經買到幾件、缺貨／部分），篩選 chips、搜尋，
  * 底下一張商品一張大照片卡：黃色「✓ 已購買」一按就記成買足；「缺貨」記成 0 件並通知店主。
  * 認領規則不變：別人認領中的品項，只會看到「🔒 誰認領中」，不能替他按。
+ *
+ * 2026-12-04（周小姐手機實測）：
+ *   - 「客人購物車」併進來當一個篩選 chip：客人丟進購物車、還沒變成訂單的東西也看得到，
+ *     每件標清楚「待報價／待客人確認／客人已確認／已結帳」，報價只有店主能按。
+ *   - 掃標籤視窗多「📷 拍商品」：AI 讀商品或價格標籤，自動填商品名稱和台幣售價。
  */
 const STATE = {
   open: ['', '待採買'], claimed: ['blue', '採買中'], got: ['green', '已購買'],
@@ -17,6 +24,8 @@ const FILTERS = [
   { key: 'mine', label: '我認領的', test: (r) => r.claimed_by_me },
   { key: 'got', label: '已購買', test: (r) => r.state === 'got' },
   { key: 'issue', label: '缺貨・部分', test: (r) => r.state === 'out_of_stock' || r.state === 'partial' },
+  // 不是採買列：切到這個 chip 時底下換成客人購物車（依客人分組）。
+  { key: 'carts', label: '🛒 客人購物車', carts: true, test: () => false },
 ];
 
 export async function render(root, ctx) {
@@ -29,12 +38,18 @@ export async function render(root, ctx) {
   root.append(wrap);
   let rows = [];
   let batch = '';
+  let carts = null;   // 客人購物車清單（看不到的角色就是 null，chip 不顯示）
+  const canCarts = session.can('order.read');
 
   async function load() {
-    const d = await GET('/api/v1/procurement/board' + (ctx.query.batch ? `?batch=${encodeURIComponent(ctx.query.batch)}` : ''));
-    rows = d.rows; batch = d.batch;
+    const [d, c] = await Promise.all([
+      GET('/api/v1/procurement/board' + (ctx.query.batch ? `?batch=${encodeURIComponent(ctx.query.batch)}` : '')),
+      canCarts ? loadCarts().catch(() => null) : null,
+    ]);
+    rows = d.rows; batch = d.batch; carts = c;
     draw();
   }
+  const cartCount = () => (carts ? carts.items.length : 0);
 
   function draw() {
     wrap.innerHTML = '';
@@ -50,11 +65,17 @@ export async function render(root, ctx) {
     search.addEventListener('input', () => { q = search.value.trim(); drawList(); });
     wrap.append(h('button', { class: 'btn primary', type: 'button', style: 'width:100%;margin:12px 0 0', onClick: scanDialog }, '📷 掃標籤・補登漏喊商品'));
     wrap.append(h('div', { class: 'lc-tools' },
-      h('div', { class: 'chips' }, ...FILTERS.map((f) => h('button', {
-        type: 'button', class: 'chip' + (f.key === filter ? ' on' : ''), onClick: () => { filter = f.key; draw(); },
-      }, f.label, ' ', h('b', {}, String(rows.filter(f.test).length))))),
-      search,
+      h('div', { class: 'chips' }, ...FILTERS.filter((f) => !f.carts || carts).map((f) => h('button', {
+        type: 'button', class: 'chip' + (f.key === filter ? ' on' : '') + (f.carts ? ' cart-chip' : ''), onClick: () => { filter = f.key; draw(); },
+      }, f.label, ' ', h('b', {}, String(f.carts ? cartCount() : rows.filter(f.test).length))))),
+      filter === 'carts' ? null : search,
       h('button', { class: 'btn sm', type: 'button', onClick: () => load().catch(fail) }, '↻ 更新清單')));
+    if (filter === 'carts' && carts) {
+      const panel = h('div', {});
+      wrap.append(panel);
+      mountCarts(panel, { data: carts, only: ctx.query.only }).catch(fail);
+      return;
+    }
     // 採購線（日本線／韓國線…）：商品資料庫有填才會出現；沒填的算「待分類」。
     const lines = [...new Set(rows.map((r) => r.line).filter(Boolean))].sort();
     if (lines.length) {
@@ -70,7 +91,11 @@ export async function render(root, ctx) {
       const shown = rows.filter(f.test).filter((r) => !line || (line === '__none' ? !r.line : r.line === line)).filter((r) => !kw || [r.name_zh, r.name_local, r.brand, r.sku, ...r.buyers.map((b) => b.nickname)]
         .some((v) => String(v || '').toLowerCase().includes(kw)));
       if (!shown.length) list.append(h('div', { class: 'card', style: 'grid-column:1/-1' }, h('div', { class: 'empty' },
-        rows.length ? '沒有符合的商品' : `${batch ? `團別 ${batch}` : '本團'}目前沒有要採買的商品`)));
+        rows.length ? '沒有符合的商品' : `${batch ? `團別 ${batch}` : '本團'}目前沒有店主報好價的訂單要採買`,
+        // 2026-12-04：這裡空的時候，客人購物車裡常常其實有東西（還沒結帳、或結帳了等店主報價）。
+        !rows.length && cartCount() ? h('div', { style: 'margin-top:10px' },
+          h('button', { class: 'btn primary sm', type: 'button', onClick: () => { filter = 'carts'; draw(); } },
+            `🛒 客人購物車裡有 ${cartCount()} 件 → 看看`)) : null)));
       for (const r of shown) list.append(card(r));
     };
     drawList();
@@ -138,30 +163,48 @@ export async function render(root, ctx) {
   /**
    * 掃標籤登記採買（影片 3）：拍條碼／QR 或手打貨號 → 選客人 → 選訂單或新增到購物車 → 確認已採買 1 件。
    * 瀏覽器支援 BarcodeDetector（Android Chrome）就自動讀條碼；iPhone Safari 讀不到，請手打貨號。
+   *
+   * 2026-12-04：
+   *   - 「📷 拍商品」：拍商品或價格標籤 → 跟「多張照片上架」同一套 AI 辨識，自動填商品名稱和台幣售價。
+   *     讀不到就留空讓人填（提示字跟「多張照片上架」一樣）。人已經打過的字，AI 不會蓋掉。
+   *   - 貨號完全對到型錄或喊單（或只找到一筆）就直接帶出品名和售價，不用再點一次。
    */
   function scanDialog() {
-    const st = { match: null, member: null };
+    const st = { match: null, member: null, photo: null, poll: null, typed: { name: false, price: false } };
     const photo = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true });
+    const shot = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true });
     const code = h('input', { type: 'text', placeholder: '例如 336-0898 或商品編號', autocomplete: 'off' });
     const matches = h('div', { class: 'scan-pick' });
     const who = h('input', { type: 'search', placeholder: '客人暱稱或會員編號（HB-00012）' });
     const people = h('div', { class: 'scan-pick' });
     const order = h('select', {}, h('option', { value: '' }, '新增一筆到購物車'));
-    const name = h('input', { type: 'text', maxlength: '60', placeholder: '商品名稱' });
+    const name = h('input', { type: 'text', maxlength: '60', placeholder: '商品名稱（可以按上面「📷 拍商品」自動填）' });
     const priceIn = h('input', { type: 'number', min: '1', inputmode: 'numeric', placeholder: '台幣售價（選填）' });
     const note = h('input', { type: 'text', maxlength: '80', placeholder: '商品／款式備註（選填）' });
+    const shotBox = h('div', { class: 'scan-shot', hidden: true });
+    const shotHint = h('div', { class: 'tiny muted' });
     const msg = h('div', { class: 'tiny', role: 'alert' });
     const say = (t, bad) => { msg.textContent = t; msg.style.color = bad ? 'var(--red)' : 'var(--ink-soft)'; };
+    name.addEventListener('input', () => { st.typed.name = true; });
+    priceIn.addEventListener('input', () => { st.typed.price = true; });
 
+    const pick = (x, el) => {
+      st.match = x;
+      if (!st.typed.name || !name.value.trim()) name.value = x.name;
+      if (x.price_twd && (!st.typed.price || !priceIn.value)) priceIn.value = x.price_twd;
+      [...matches.children].forEach((c) => c.classList.toggle('on', c === el));
+    };
     const lookup = async () => {
       if (!code.value.trim()) return;
       try {
         const r = await GET('/api/v1/purchase/lookup?code=' + encodeURIComponent(code.value.trim()));
-        matches.replaceChildren(...(r.matches.length ? r.matches : []).map((x) => h('button', { type: 'button', class: 'chip', onClick: (e) => {
-          st.match = x; name.value = x.name; if (x.price_twd) priceIn.value = x.price_twd;
-          [...matches.children].forEach((c) => c.classList.toggle('on', c === e.currentTarget));
-        } }, `${x.source_zh} ${x.id}・${x.name}`)));
-        if (!r.matches.length) { st.match = null; say('找不到這個貨號，直接在下面填商品名稱也可以登記'); } else say('');
+        matches.replaceChildren(...r.matches.map((x) => h('button', { type: 'button', class: 'chip', onClick: (e) => pick(x, e.currentTarget) },
+          `${x.source_zh} ${x.id}・${x.name}`)));
+        if (!r.matches.length) { st.match = null; say('找不到這個貨號，直接在下面填商品名稱（或按「📷 拍商品」）也可以登記'); return; }
+        if (r.best) {
+          pick(r.best, [...matches.children][r.matches.findIndex((x) => x.key === r.best.key)]);
+          say(`找到了：${r.best.source_zh} ${r.best.id}，已帶出品名${r.best.price_twd ? '和售價' : ''}`);
+        } else say(`找到 ${r.matches.length} 筆，請點一個`);
       } catch (e) { say(e.message, true); }
     };
     code.addEventListener('change', lookup);
@@ -169,7 +212,7 @@ export async function render(root, ctx) {
       const f = photo.files && photo.files[0];
       photo.value = '';
       if (!f) return;
-      if (!('BarcodeDetector' in window)) { say('這支手機的瀏覽器讀不了條碼，請手打貨號', true); return; }
+      if (!('BarcodeDetector' in window)) { say('這支手機的瀏覽器讀不了條碼，請手打貨號，或按「📷 拍商品」讓 AI 讀品名', true); return; }
       try {
         const bmp = await createImageBitmap(f);
         const found = await new window.BarcodeDetector().detect(bmp);
@@ -177,6 +220,54 @@ export async function render(root, ctx) {
         code.value = found[0].rawValue; lookup();
       } catch (e) { say('讀條碼失敗：' + e.message, true); }
     });
+
+    // ---- 📷 拍商品：AI 讀品名和台幣售價 ----
+    const paintShot = (p) => {
+      st.photo = p;
+      shotBox.hidden = false;
+      shotBox.replaceChildren(p.image_url ? h('img', { src: p.image_url, alt: '' }) : h('div', { class: 'thumb ph' }, '📷'),
+        h('div', { style: 'flex:1;min-width:0' },
+          h('div', { class: 'small' }, p.ocr === 'reading' ? h('span', { class: 'spinner sm' }) : null, ' ', p.ocr === 'reading' ? '正在辨識照片…' : p.ocr === 'done' ? 'AI 辨識好了' : 'AI 沒認出來'),
+          shotHint));
+      if (p.ocr !== 'reading') {
+        if (p.name && (!st.typed.name || !name.value.trim())) name.value = p.name;
+        if (p.price_twd && (!st.typed.price || !priceIn.value)) priceIn.value = p.price_twd;
+        // 提示字跟「多張照片上架」一樣：讀不到價錢就請人填，讀到了請人確認品名。
+        shotHint.textContent = p.ocr === 'failed' ? p.hint : !priceIn.value ? '未辨識到單一台幣售價，請填寫' : '請確認商品名稱，可直接修改';
+        shotHint.className = 'tiny ' + (p.ocr === 'failed' || !priceIn.value ? 'warn-ink' : 'muted');
+      } else {
+        shotHint.textContent = '大約半分鐘到一分鐘；可以先去選客人。';
+        shotHint.className = 'tiny muted';
+      }
+    };
+    const stopPoll = () => { clearTimeout(st.poll); st.poll = null; };
+    const poll = (id, started) => {
+      st.poll = setTimeout(async () => {
+        if (!document.body.contains(shotBox) || !st.photo || st.photo.photo_id !== id) return stopPoll();
+        try {
+          const p = await GET('/api/v1/purchase/photo?photo_id=' + encodeURIComponent(id));
+          if (p.ocr === 'reading' && Date.now() - started > 3 * 60e3) {
+            paintShot({ ...p, ocr: 'failed', hint: 'AI 辨識比較慢，請先直接填商品名稱和台幣售價' }); return;
+          }
+          paintShot(p);
+          if (p.ocr === 'reading') poll(id, started);
+        } catch (e) { say(e.message, true); }
+      }, 3000);
+    };
+    shot.addEventListener('change', async () => {
+      const f = shot.files && shot.files[0];
+      shot.value = '';
+      if (!f) return;
+      stopPoll();
+      shotBox.hidden = false;
+      shotBox.replaceChildren(h('div', { class: 'small' }, h('span', { class: 'spinner sm' }), ' 上傳照片中…'));
+      try {
+        const p = await POST('/api/v1/purchase/photo', { data: await compressImage(f) });
+        paintShot(p);
+        if (p.ocr === 'reading') poll(p.photo_id, Date.now());
+      } catch (e) { shotBox.hidden = true; st.photo = null; say(e.message, true); }
+    });
+
     let t = null;
     who.addEventListener('input', () => {
       clearTimeout(t);
@@ -194,7 +285,11 @@ export async function render(root, ctx) {
     });
 
     modal('掃標籤・登記採買', h('div', {},
-      h('label', { class: 'field' }, h('span', {}, '拍攝商品條碼或專屬 QR'), h('label', { class: 'btn sm' }, '📷 拍條碼', photo)),
+      h('div', { class: 'field' }, h('span', {}, '先拍一張：條碼自動找商品，或拍商品／價格標籤讓 AI 讀品名'),
+        h('div', { class: 'row', style: 'gap:8px' },
+          h('label', { class: 'btn primary sm' }, '📷 拍商品', shot),
+          h('label', { class: 'btn sm' }, '▥ 拍條碼', photo))),
+      shotBox,
       h('label', { class: 'field' }, h('span', {}, '條碼／商品貨號'), code), matches,
       h('label', { class: 'field' }, h('span', {}, '喊單帳戶（客人）'), who), people,
       h('label', { class: 'field' }, h('span', {}, '對應訂單'), order),
@@ -205,11 +300,12 @@ export async function render(root, ctx) {
       label: '確認已採買 1 件', primary: true,
       onClick: async (close) => {
         if (!st.member) { say('請先選客人', true); return; }
-        if (!name.value.trim()) { say('請填商品名稱（或先掃條碼）', true); return; }
+        if (!name.value.trim()) { say(st.photo && st.photo.ocr === 'reading' ? 'AI 還在讀照片，等一下或直接填商品名稱' : '請填商品名稱（或先按「📷 拍商品」）', true); return; }
         try {
           const r = await POST('/api/v1/purchase/record', { member_no: st.member.member_no, key: st.match ? st.match.key : null,
             code: code.value.trim() || null, name: name.value.trim(), price_twd: priceIn.value === '' ? null : Number(priceIn.value),
-            note: note.value.trim() || null, order_id: order.value || null, qty: 1 });
+            note: note.value.trim() || null, order_id: order.value || null, qty: 1, photo_id: st.photo ? st.photo.photo_id : null });
+          stopPoll();
           close();
           toast(`已登記：${r.name} → ${r.member.nickname}${r.type === 'order' ? ` 的訂單 ${r.order_id}` : ' 的購物車'}${r.notified ? '，已通知客人' : ''}`);
           load();

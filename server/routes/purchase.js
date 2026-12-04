@@ -9,6 +9,12 @@
  * 加進訂單：品項直接是「已到貨」，訂單總額跟著加；已出對帳單或已付款的單不能加（改加購物車）。
  * 新增到購物車：客人在前台確認後才結帳，價錢由他自己看過。
  * 兩種都會 LINE 通知客人（種類 bought）。
+ *
+ * 2026-12-04（周小姐手機實測）：
+ *   - 「📷 拍商品」：POST /purchase/photo 上傳商品或價格標籤照片 → 跟「多張照片上架」同一條 n8n 拍照辨識
+ *     （listing_drafts，purpose = 'purchase'，023）→ GET /purchase/photo?photo_id= 輪詢，自動填品名和台幣售價。
+ *     登記時帶 photo_id，照片會跟著放進客人的購物車／訂單品項。
+ *   - 條碼／貨號完全對到型錄或喊單（或只找到一筆）時，/purchase/lookup 回 best，畫面直接帶出品名。
  */
 const db = require('../lib/db');
 const auth = require('../lib/auth');
@@ -42,7 +48,65 @@ get('/api/v1/purchase/lookup', async ({ actor, query }) => {
     ...products.map((p) => ({ key: `sku:${p.sku}`, id: p.sku, name: p.name_zh, brand: p.brand || null, price_twd: num(p.price_twd), image_url: p.image_url || null, source_zh: '型錄' })),
     ...broadcasts.map((b) => ({ key: `bc:${b.send_id}`, id: b.send_id, name: b.name, brand: null, price_twd: num(b.price_twd), image_url: b.image_url || null, source_zh: '喊單' })),
   ];
-  return ok({ code, matches: await storage.resolve(matches, 'image_url') });
+  // 完全對到貨號或喊單編號、或只找到一筆 → best，畫面直接帶出品名和售價，不用再點一次。
+  const exact = matches.filter((x) => x.id && x.id.toUpperCase() === code.toUpperCase());
+  const best = exact.length === 1 ? exact[0] : matches.length === 1 ? matches[0] : null;
+  const signed = await storage.resolve(matches, 'image_url');
+  return ok({ code, matches: signed, best: best ? signed[matches.indexOf(best)] : null });
+});
+
+// ---- 📷 拍商品：AI 自動填品名和台幣售價（023）----------------------------
+
+const listings = () => require('./listings');
+const needs023 = (e) => {
+  if (e.code === '42703' || e.code === '42P01') {
+    return Object.assign(new Error('拍商品自動辨識還沒開通（資料庫要先執行 023），請先手打商品名稱'), { code: 'NOT_READY', status: 503 });
+  }
+  return e;
+};
+
+/** 回給畫面的形狀：跟「多張照片上架」同一套提示字。 */
+function photoShape(d) {
+  return {
+    photo_id: d.draft_id, image_url: d.image_url, ocr: d.ocr, name: d.name, price_twd: d.price_twd,
+    jpy_taxed: d.jpy_taxed, ai_confidence: d.ai_confidence,
+    hint: d.ocr === 'failed' ? '照片沒辨識出來，請直接填商品名稱和台幣售價' : d.hint,
+  };
+}
+
+async function purchasePhoto(id) {
+  const row = await db.one("SELECT draft_id, purpose FROM listing_drafts WHERE draft_id = ?", String(id || ''))
+    .catch((e) => { throw needs023(e); });
+  if (!row || row.purpose !== 'purchase') throw err('PHOTO_NOT_FOUND', '找不到這張照片，請重拍', 404);
+  return photoShape(await listings().one(row.draft_id));
+}
+
+post('/api/v1/purchase/photo', async ({ actor, body }) => {
+  auth.requireCap(actor, 'procurement.write');
+  const { IMG, IMG_MAX } = listings();
+  const m = IMG.exec(String(body.data ?? ''));
+  if (!m) throw err('BAD_IMAGE', '照片格式不對，請選 JPG、PNG 或 WebP');
+  const buf = Buffer.from(m[2], 'base64');
+  if (!buf.length || buf.length > IMG_MAX) throw err('BAD_IMAGE', '照片太大（上限 3 MB），請換一張');
+  const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[m[1].toLowerCase()];
+  const id = uid('PP');
+  // 先確定 023 跑過，再存照片：沒跑過就不要留一張沒人用的照片在儲存空間。
+  await db.one("SELECT purpose FROM listing_drafts WHERE false").catch((e) => { throw needs023(e); });
+  let ref;
+  try {
+    ref = await storage.put(`purchase/photo-${id}.${ext}`, buf, m[1]);
+  } catch (e) {
+    console.error('[purchase] 照片上傳失敗：', e.message);
+    throw Object.assign(new Error('照片上傳失敗，請再試一次'), { code: 'UPLOAD_FAILED', status: 503 });
+  }
+  await db.run("INSERT INTO listing_drafts (draft_id, created_by, image_path, purpose, created_at) VALUES (?,?,?,'purchase',?)",
+    id, actor.line_user_id, ref, now());
+  return ok(await purchasePhoto(id));
+});
+
+get('/api/v1/purchase/photo', async ({ actor, query }) => {
+  auth.requireCap(actor, 'procurement.write');
+  return ok(await purchasePhoto(query.photo_id));
 });
 
 get('/api/v1/purchase/customers', async ({ actor, query }) => {
@@ -98,6 +162,14 @@ post('/api/v1/purchase/record', async ({ actor, body }) => {
   const priceIn = body.price_twd === undefined || body.price_twd === null || body.price_twd === '' ? null : Number(body.price_twd);
   if (priceIn !== null && !(priceIn > 0 && priceIn < 1000000)) throw err('BAD_PRICE', '台幣售價要大於 0');
   const priceTwd = priceIn ?? (item ? num(item.price_twd) : null);
+  // 📷 拍商品的照片（023）：型錄或喊單沒有照片時，就用這張當品項照片，小幫手和客人都認得出是哪件。
+  let photo = null;
+  if (body.photo_id) {
+    photo = await db.one("SELECT draft_id, image_path FROM listing_drafts WHERE draft_id = ? AND purpose = 'purchase'", String(body.photo_id))
+      .catch((e) => { throw needs023(e); });
+    if (!photo) throw err('PHOTO_NOT_FOUND', '找不到這張照片，請重拍', 404);
+  }
+  const imageRef = (item && item.image_url) || (photo && photo.image_path) || null;
   const note = text(body.note, 80);
   const code = text(body.code, 60);
   const ref = uid('BUY');
@@ -112,7 +184,7 @@ post('/api/v1/purchase/record', async ({ actor, body }) => {
       await db.run(
         `INSERT INTO order_items (item_id, order_id, sku, name, qty, unit_price_twd, item_status, source, source_image_url)
          VALUES (?,?,NULL,?,?,?,'已到貨','text',?)`,
-        uid('IT'), o.order_id, note ? `${name}（${note}）` : name, qty, priceTwd || 0, item ? item.image_url : null);
+        uid('IT'), o.order_id, note ? `${name}（${note}）` : name, qty, priceTwd || 0, imageRef);
       if (priceTwd) await db.run('UPDATE orders SET total_twd = total_twd + ? WHERE order_id = ?', priceTwd * qty, o.order_id);
       target = { type: 'order', order_id: o.order_id };
       link = 'orders';
@@ -122,10 +194,12 @@ post('/api/v1/purchase/record', async ({ actor, body }) => {
         `INSERT INTO cart_items (cart_id, line_user_id, source, ref, name, price_twd, qty, ai_confidence, status, note, image_url, created_at)
          VALUES (?,?,'text',?,?,?,?,'high','pending',?,?,?)`,
         cartId, m.line_user_id, body.key || code || null, name, priceTwd, qty,
-        ['小幫手現場幫你買到了', note].filter(Boolean).join('：'), item ? item.image_url : null, now());
+        ['小幫手現場幫你買到了', note].filter(Boolean).join('：'), imageRef, now());
       target = { type: 'cart', cart_id: cartId };
       link = 'cart';
     }
+    // 照片用掉了：離開辨識佇列（還沒辨識完的也不用再花錢辨識）。
+    if (photo) await db.run("UPDATE listing_drafts SET status = 'removed' WHERE draft_id = ?", photo.draft_id);
   });
   // 通知放在交易外面：正式庫還沒跑 020 時種類不被接受，排不進去也不能讓登記本身失敗
   // （在交易裡出錯，整個交易會被 Postgres 作廢）。
@@ -140,6 +214,6 @@ post('/api/v1/purchase/record', async ({ actor, body }) => {
     console.warn('[purchase] 通知沒排進佇列（不影響登記）：', e.code || '', e.message);
   }
   await audit.record({ actor: actor.line_user_id, action: 'purchase.record', target: target.order_id || target.cart_id,
-    detail: { name, qty, price_twd: priceTwd, to: target.type, member_no: m.member_no, code }, result: 'ok' });
+    detail: { name, qty, price_twd: priceTwd, to: target.type, member_no: m.member_no, code, photo_id: photo ? photo.draft_id : null }, result: 'ok' });
   return ok({ ref, ...target, name, qty, price_twd: priceTwd, notified, member: { member_no: m.member_no, nickname: m.nickname } });
 });
