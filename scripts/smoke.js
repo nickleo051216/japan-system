@@ -1706,13 +1706,21 @@ const login = async (id) =>
     const pk = (await api('GET', '/api/v1/carts/admin-list', { token: packer })).json.data;
     check('包貨的人看得到清單但看不到價格', pk.items.length > 0 && pk.items.every((i) => !('price_twd' in i)), pk.items[0]);
     const home = (await api('GET', '/api/v1/dashboard/summary', { token: owner })).json.data;
-    check('後台首頁「今天要處理」出現「N 件拍照下單等你報價」', home.todo.some((t) => t.kind === 'cart_quote' && /拍照下單等你報價/.test(t.title) && t.link === '#/carts?only=photo'), home.todo.map((t) => t.kind));
+    check('後台首頁「今天要處理」出現「N 件拍照下單等你報價」，連到連線採買清單的客人購物車', home.todo.some((t) => t.kind === 'cart_quote' && /拍照下單等你報價/.test(t.title) && t.link === '#/board?f=carts&only=photo'), home.todo.map((t) => t.kind));
+    const hHome = (await api('GET', '/api/v1/dashboard/summary', { token: helper })).json.data;
+    check('報價只有店主能用：小幫手的首頁不出現「等你報價」', !hHome.todo.some((t) => t.kind === 'cart_quote'), hHome.todo.map((t) => t.kind));
+    check('每件標出走到哪一步：拍照下單沒價錢 → 待報價（先不要買）', row.stage === 'quote' && row.stage_zh === '待報價' && row.can_buy === false && /先不要買/.test(row.buy_hint), row);
+    const txRow = lst.items.find((i) => i.cart_id === tx.cart_id);
+    check('有價錢、客人還沒確認 → 待客人確認（先不要買）', txRow.stage === 'confirm' && txRow.stage_zh === '待客人確認' && txRow.can_buy === false, txRow);
+    check('小幫手看得到清單，但 can_quote = false；店主 true', lst.can_quote === false && onlyPh.can_quote === true && typeof lst.stages.quote === 'number', [lst.can_quote, onlyPh.can_quote, lst.stages]);
+    const hq = await api('POST', '/api/v1/carts/quote', { token: helper, body: { cart_id: ph.cart_id, name: 'x', price_twd: 100 } });
+    check('小幫手不能報價 → 403', hq.status === 403 && hq.json.error.code === 'FORBIDDEN', hq.json);
     const notPhoto = await api('POST', '/api/v1/carts/quote', { token: owner, body: { cart_id: tx.cart_id, name: 'x', price_twd: 100 } });
     check('只有拍照下單能在這裡報價 → NOT_PHOTO', notPhoto.status === 409 && notPhoto.json.error.code === 'NOT_PHOTO', notPhoto.json);
     const noName = await api('POST', '/api/v1/carts/quote', { token: owner, body: { cart_id: ph.cart_id, price_twd: 100 } });
     check('沒填品名 → BAD_NAME', noName.status === 400 && noName.json.error.code === 'BAD_NAME', noName.json);
     check('客人不能自己用這支報價 → 403', (await B('POST', '/api/v1/carts/quote', { body: { cart_id: ph.cart_id, name: 'x', price_twd: 1 } })).status === 403);
-    const qt = await api('POST', '/api/v1/carts/quote', { token: helper, body: { cart_id: ph.cart_id, name: 'Pigeon 奶瓶 240ml', jpy_taxed: 1000 } });
+    const qt = await api('POST', '/api/v1/carts/quote', { token: owner, body: { cart_id: ph.cart_id, name: 'Pigeon 奶瓶 240ml', jpy_taxed: 1000 } });
     check('替拍照下單報價（填日幣照價目表換算）→ 客人那邊有品名、價格，狀態待客人確認', qt.status === 200 && qt.json.data.name === 'Pigeon 奶瓶 240ml'
       && qt.json.data.price_twd === 400 && qt.json.data.status === 'pending' && qt.json.data.ai_confidence === 'high' && qt.json.data.notified === true, qt.json);
     const nq = (await pending()).filter((n) => n.kind === 'quoted' && pl(n).cart_id === ph.cart_id);
@@ -1723,6 +1731,17 @@ const login = async (id) =>
     check('改價不重複通知', re.price_twd === 380 && re.notified === false && !(await pending()).some((n) => n.kind === 'quoted' && pl(n).cart_id === ph.cart_id), re);
     const audits = (await api('GET', '/api/v1/audit/list?limit=50', { token: owner })).json.data;
     check('稽核記下報價', audits.some((l) => l.action === 'cart.quote' && l.target === ph.cart_id));
+    // 2026-12-04：客人確認 → 客人已確認（可以買）；結帳 → 已結帳（include_ordered=1 才列出）
+    await B('POST', '/api/v1/cart/confirm', { body: { cart_ids: [tx.cart_id] } });
+    const st2 = (await api('GET', '/api/v1/carts/admin-list', { token: helper })).json.data.items.find((i) => i.cart_id === tx.cart_id);
+    check('客人確認了 → 客人已確認（可以買，結帳前還能取消）', st2.stage === 'checkout' && st2.can_buy === true && /可以買/.test(st2.buy_hint), st2);
+    const co = await B('POST', '/api/v1/orders/checkout', { body: { cart_ids: [tx.cart_id], pickup: { type: 'cvs' }, invoice: { type: 'carrier' } } });
+    const noOrd = (await api('GET', '/api/v1/carts/admin-list', { token: helper })).json.data;
+    const withOrd = (await api('GET', '/api/v1/carts/admin-list?include_ordered=1', { token: helper })).json.data;
+    const st3 = withOrd.items.find((i) => i.cart_id === tx.cart_id);
+    check('結帳了 → 預設不列；include_ordered=1 列出「已結帳」（可以買）', co.status === 200 && !noOrd.items.some((i) => i.cart_id === tx.cart_id)
+      && st3 && st3.stage === 'ordered' && st3.stage_zh === '已結帳' && st3.can_buy === true && withOrd.stages.ordered >= 1, [co.json.error, st3]);
+    check('已結帳的不算「等你報價」', !withOrd.items.some((i) => i.stage === 'ordered' && i.needs_quote));
     await B('POST', '/api/v1/cart/remove', { body: { cart_id: ph.cart_id } });
     await B('POST', '/api/v1/cart/remove', { body: { cart_id: tx.cart_id } });
     }
@@ -2476,6 +2495,7 @@ const login = async (id) =>
     const lk = (await H('GET', '/api/v1/purchase/lookup?code=p01')).json.data;
     check('掃到貨號（不分大小寫）→ 找到型錄商品，附售價', lk.matches[0]?.key === 'sku:P01' && lk.matches[0].price_twd > 0, lk);
     check('找不到的貨號 → 空的（可以手填品名登記）', (await H('GET', '/api/v1/purchase/lookup?code=ZZZ-NOPE')).json.data.matches.length === 0);
+    check('貨號完全對到 → best 直接帶出品名和售價（2026-12-04）', lk.best && lk.best.key === 'sku:P01' && lk.best.name && lk.best.price_twd > 0, lk.best);
     const cs = (await H('GET', '/api/v1/purchase/customers?q=HB-00005')).json.data;
     check('用會員編號找客人，不給 LINE userId', cs.length === 1 && cs[0].member_no === 'HB-00005' && !JSON.stringify(cs).includes('U_buyer1'), cs);
     const cid = (await B('POST', '/api/v1/cart/add-text', { body: { name: '補登測試 原本的奶嘴', qty: 1 } })).json.data.cart_id;
@@ -2510,6 +2530,38 @@ const login = async (id) =>
     check('包貨人員不能登記採買 → 403', (await api('POST', '/api/v1/purchase/record', { token: packer, body: { member_no: 'HB-00005', name: 'x' } })).status === 403);
     const pa = (await api('GET', '/api/v1/audit/list?limit=100', { token: owner })).json.data;
     check('稽核記下是誰、幫誰、加到哪', pa.filter((l) => l.action === 'purchase.record').length >= 2);
+    }
+
+    {
+    section('2026-12-04 掃標籤・登記採買的「📷 拍商品」：AI 自動填商品名稱和台幣售價（023）');
+    const H = (m, u, o) => api(m, u, { token: helper, ...o });
+    const MK = { headers: { 'X-Notify-Token': 'smoke-notify-secret' } };
+    const jpg = 'data:image/jpeg;base64,' + Buffer.from('fake-purchase-photo').toString('base64');
+    check('不是圖片 → BAD_IMAGE', (await H('POST', '/api/v1/purchase/photo', { body: { data: 'nope' } })).json.error?.code === 'BAD_IMAGE');
+    check('包貨人員不能拍 → 403', (await api('POST', '/api/v1/purchase/photo', { token: packer, body: { data: jpg } })).status === 403);
+    const p1 = (await H('POST', '/api/v1/purchase/photo', { body: { data: jpg } })).json.data;
+    const p2 = (await H('POST', '/api/v1/purchase/photo', { body: { data: jpg } })).json.data;
+    check('小幫手拍商品 → 先顯示「正在辨識照片…」，照片放在 purchase 資料夾', p1 && p1.ocr === 'reading' && /正在辨識/.test(p1.hint) && p1.photo_id
+      && storageMock.objects.has(`purchase/photo-${p1.photo_id}.jpg`), p1);
+    const drafts = (await api('GET', '/api/v1/listings/drafts', { token: owner })).json.data;
+    check('不會跑進「多張照片上架」的草稿清單', !drafts.some((d) => [p1.photo_id, p2.photo_id].includes(d.draft_id)), drafts.map((d) => d.draft_id));
+    check('也不能從上架那邊改或刊登 → DRAFT_NOT_FOUND', (await api('POST', '/api/v1/listings/update', { token: owner, body: { draft_id: p1.photo_id, name: 'x' } })).json.error?.code === 'DRAFT_NOT_FOUND');
+    const jobs = (await api('POST', '/api/v1/ocr/pending', { ...MK, body: { limit: 50, include_listings: true } })).json.data.jobs;
+    check('n8n 用原本的拍照辨識流程就領得到（kind listing，n8n 不用改）', [p1, p2].every((p) => jobs.some((j) => j.kind === 'listing' && j.listing_id === p.photo_id)), jobs.map((j) => j.listing_id));
+    await api('POST', '/api/v1/ocr/result', { ...MK, body: { listing_id: p1.photo_id, name: '麵包超人 水壺 400ml', price_twd: 590, ai_confidence: 'high' } });
+    await api('POST', '/api/v1/ocr/result', { ...MK, body: { listing_id: p2.photo_id, name: '小花髮夾', ai_confidence: 'low' } });
+    const g1 = (await H('GET', `/api/v1/purchase/photo?photo_id=${p1.photo_id}`)).json.data;
+    const g2 = (await H('GET', `/api/v1/purchase/photo?photo_id=${p2.photo_id}`)).json.data;
+    check('讀到價格標 → 品名、台幣售價都有，提示「請確認商品名稱」', g1.ocr === 'done' && g1.name === '麵包超人 水壺 400ml' && g1.price_twd === 590 && /請確認商品名稱/.test(g1.hint), g1);
+    check('讀不到價錢 → 品名先填，價錢留空，提示跟多張照片上架一樣', g2.ocr === 'done' && g2.name === '小花髮夾' && g2.price_twd === null && /未辨識到單一台幣售價，請填寫/.test(g2.hint), g2);
+    check('查不到的照片 → PHOTO_NOT_FOUND', (await H('GET', '/api/v1/purchase/photo?photo_id=NOPE')).json.error?.code === 'PHOTO_NOT_FOUND');
+    const rec = await H('POST', '/api/v1/purchase/record', { body: { member_no: 'HB-00005', name: g1.name, price_twd: g1.price_twd, photo_id: p1.photo_id } });
+    const cart = (await B('GET', '/api/v1/cart/list')).json.data.find((c) => c.cart_id === rec.json.data?.cart_id);
+    check('登記時帶 photo_id → 客人購物車那件有照片', rec.status === 200 && cart && cart.image_url && cart.name === '麵包超人 水壺 400ml', [rec.json, cart]);
+    const again = (await api('POST', '/api/v1/ocr/pending', { ...MK, body: { limit: 50, include_listings: true } })).json.data.jobs;
+    check('用掉的照片離開辨識佇列', !again.some((j) => j.listing_id === p1.photo_id));
+    check('照片 id 亂填 → PHOTO_NOT_FOUND，不登記', (await H('POST', '/api/v1/purchase/record', { body: { member_no: 'HB-00005', name: 'x', photo_id: 'NOPE' } })).json.error?.code === 'PHOTO_NOT_FOUND');
+    await B('POST', '/api/v1/cart/remove', { body: { cart_id: rec.json.data.cart_id } });
     }
 
     // 「還沒開團」只會發生在全新的資料庫（示範資料一定有團），所以另開一個空的資料庫測。

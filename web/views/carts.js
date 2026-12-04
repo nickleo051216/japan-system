@@ -2,66 +2,99 @@ import { GET, POST, h, nt, dt, toast, fail, modal, session } from '../app.js';
 
 /**
  * 客人購物車（2026-11-26，周小姐：「客人測試時後台好像沒有同步」）。
+ * 2026-12-04 起不是獨立頁籤了：放在「連線採買清單」的「客人購物車」篩選裡，小幫手採買時就看得到。
  *
  * 客人拍照下單、按 +1、文字下單之後，東西先放在客人的購物車，要客人按「確認」「結帳」才會變成訂單。
- * 以前後台要等結帳才看得到；這一頁讓店家先看到客人放了什麼。
- *   - 依客人分組，每一件附照片、來源（拍照下單／喊單 +1…）、AI 辨識狀態、價格、上傳時間
- *   - 「等你報價」排最上面：拍照下單 AI 沒認出價格、或沒辨識出來的
- *   - 「報價」：填品名＋日幣（照價目表換算）或台幣 → LINE 通知客人到購物車確認
+ *   - 依客人分組，每一件附照片、來源、AI 辨識狀態、價格、上傳時間
+ *   - 每一件一個大標籤寫「走到哪一步」：待報價／待客人確認／客人已確認／已結帳，
+ *     底下一行「能不能買」，避免小幫手買到客人還沒確認的東西
+ *   - 「報價」：只有店主看得到。填品名＋日幣（照價目表換算）或台幣 → LINE 通知客人到購物車確認
  */
 const OCR_TAG = { pending: ['AI 辨識中', 'amber'], done: ['AI 已辨識', 'green'], failed: ['AI 沒認出來', 'red'], none: null };
+const STAGE_TONE = { quote: 'red', confirm: 'amber', checkout: 'blue', ordered: 'green' };
+const STAGES = [
+  ['', '全部'], ['quote', '待報價'], ['confirm', '待客人確認'], ['checkout', '客人已確認'], ['ordered', '已結帳'],
+];
 
-export async function render(root, ctx) {
-  const only = ctx.query.only === 'photo' ? 'photo' : 'all';
-  const canQuote = session.can('order.write');
+/** 抓清單（連線採買清單用來算 chip 上的數字）。 */
+export const loadCarts = () => GET('/api/v1/carts/admin-list?include_ordered=1');
+
+/**
+ * 把客人購物車畫進 root。opts.only = 'photo' 只看拍照下單；opts.data 是已經抓好的清單（省一次請求）。
+ */
+export async function mountCarts(root, opts = {}) {
   const showPrice = session.can('order.read.price');
-  const search = h('input', { type: 'search', placeholder: '搜尋客人、會員編號、品名…', value: ctx.query.q || '' });
+  let stage = opts.stage || '';
+  let photoOnly = opts.only === 'photo';
+  let data = opts.data || null;
+  const search = h('input', { type: 'search', placeholder: '搜尋客人、會員編號、品名…', value: opts.q || '' });
+  const chips = h('div', { class: 'chips' });
   const body = h('div', {});
   root.append(
-    h('div', { class: 'lc-tools' },
-      h('a', { class: 'btn sm' + (only === 'all' ? ' primary' : ''), href: '#/carts' }, '全部'),
-      h('a', { class: 'btn sm' + (only === 'photo' ? ' primary' : ''), href: '#/carts?only=photo' }, '只看拍照下單'),
-      search),
-    h('div', { class: 'banner info' }, '這裡是客人還沒結帳的東西。拍照下單 AI 沒認出價格的，按「報價」填好，客人會收到 LINE 通知，到購物車確認後就能結帳。'),
+    h('div', { class: 'banner info cart-legend' },
+      h('strong', {}, '這些是客人購物車裡、還沒變成訂單的東西。'),
+      h('div', { class: 'tiny', style: 'margin-top:6px' },
+        h('span', { class: 'tag green' }, '已結帳'), ' ', h('span', { class: 'tag blue' }, '客人已確認'), ' ✓ 可以買'),
+      h('div', { class: 'tiny', style: 'margin-top:4px' },
+        h('span', { class: 'tag amber' }, '待客人確認'), ' ', h('span', { class: 'tag red' }, '待報價'), ' ✋ 先不要買')),
+    h('div', { class: 'lc-tools' }, chips, search),
     body);
 
   let timer = null;
   const load = async () => {
-    const qs = new URLSearchParams({ ...(only === 'photo' ? { only } : {}), ...(search.value.trim() ? { q: search.value.trim() } : {}) });
-    const d = await GET('/api/v1/carts/admin-list' + (qs.toString() ? '?' + qs : ''));
+    const qs = new URLSearchParams({ include_ordered: '1', ...(search.value.trim() ? { q: search.value.trim() } : {}) });
+    data = await GET('/api/v1/carts/admin-list?' + qs);
+    draw();
+  };
+
+  const draw = () => {
+    const d = data;
+    const items = d.items.filter((i) => (!photoOnly || i.source === 'image') && (!stage || i.stage === stage));
+    chips.replaceChildren(
+      ...STAGES.map(([k, label]) => h('button', { type: 'button', class: 'chip' + (stage === k ? ' on' : ''), onClick: () => { stage = k; draw(); } },
+        label, ' ', h('b', {}, String(k ? (d.stages?.[k] ?? 0) : d.items.length)))),
+      h('button', { type: 'button', class: 'chip' + (photoOnly ? ' on' : ''), onClick: () => { photoOnly = !photoOnly; draw(); } }, '📷 只看拍照下單'));
     body.innerHTML = '';
     body.append(h('div', { class: 'row', style: 'gap:8px;margin:0 0 10px' },
-      d.needs_quote ? h('span', { class: 'tag amber' }, `等你報價 ${d.needs_quote} 件`) : h('span', { class: 'tag green' }, '沒有等報價的拍照下單'),
-      h('span', { class: 'tiny muted' }, `${d.customers} 位客人、${d.items.length} 件`)));
-    if (!d.items.length) { body.append(h('div', { class: 'card' }, h('div', { class: 'empty' }, '客人的購物車目前是空的'))); return; }
+      d.can_quote ? (d.needs_quote ? h('span', { class: 'tag amber' }, `等你報價 ${d.needs_quote} 件`) : h('span', { class: 'tag green' }, '沒有等報價的拍照下單')) : null,
+      h('span', { class: 'tiny muted' }, `${d.customers} 位客人、${d.items.length} 件（含最近 14 天已結帳的）`)));
+    if (!items.length) {
+      body.append(h('div', { class: 'card' }, h('div', { class: 'empty' }, d.items.length ? '沒有符合的品項' : '客人的購物車目前是空的')));
+      return;
+    }
     const groups = new Map();
-    for (const it of d.items) {
+    for (const it of items) {
       const k = it.member_no || it.nickname;
       if (!groups.has(k)) groups.set(k, { nickname: it.nickname, member_no: it.member_no, items: [] });
       groups.get(k).items.push(it);
     }
     for (const g of groups.values()) {
+      const buyable = g.items.filter((i) => i.can_buy).length;
       body.append(h('div', { class: 'card', style: 'padding:14px;margin-bottom:12px' },
         h('div', { class: 'row', style: 'gap:6px;margin-bottom:8px' }, h('strong', {}, g.nickname),
           g.member_no ? h('span', { class: 'tiny muted mono' }, g.member_no) : null,
-          h('span', { class: 'spacer', style: 'flex:1' }), h('span', { class: 'tiny muted' }, `${g.items.length} 件`)),
-        ...g.items.map((it) => itemRow(it))));
+          h('span', { class: 'spacer', style: 'flex:1' }),
+          h('span', { class: 'tiny muted' }, `${g.items.length} 件${buyable ? `・可以買 ${buyable}` : ''}`)),
+        ...g.items.map((it) => itemRow(it, d.can_quote))));
     }
   };
 
-  const itemRow = (it) => {
-    const tag = OCR_TAG[it.ocr_status];
-    return h('div', { class: 'sr-order' + (it.needs_quote ? ' picked' : '') },
+  const itemRow = (it, canQuote) => {
+    const tag = it.stage === 'ordered' ? null : OCR_TAG[it.ocr_status];
+    return h('div', { class: 'sr-order cart-row' + (it.needs_quote && canQuote ? ' picked' : '') + (it.can_buy ? ' ok' : ' hold') },
       h('div', { class: 'row', style: 'gap:10px;flex-wrap:nowrap;align-items:flex-start' },
         it.image_url ? h('a', { href: it.image_url, target: '_blank', rel: 'noopener' }, h('img', { class: 'thumb', src: it.image_url, alt: '' }))
           : h('div', { class: 'thumb ph' }, it.source === 'image' ? '📷' : '🛍️'),
         h('div', { style: 'flex:1;min-width:0' },
-          h('div', { class: 'row', style: 'gap:6px' }, h('span', { class: 'tag' }, it.source_zh),
-            tag ? h('span', { class: 'tag ' + tag[1] }, tag[0]) : null,
-            h('span', { class: 'tag ' + (it.status === 'confirmed' ? 'green' : '') }, it.status === 'confirmed' ? '客人已確認' : '待客人確認')),
+          h('div', { class: 'row', style: 'gap:6px' },
+            h('span', { class: 'tag stage ' + (STAGE_TONE[it.stage] || '') }, it.stage_zh),
+            h('span', { class: 'tag' }, it.source_zh),
+            tag ? h('span', { class: 'tag ' + tag[1] }, tag[0]) : null),
           h('div', { style: 'margin-top:4px' }, it.name, it.size ? `（${it.size}）` : '', ` ×${it.qty}`),
-          h('div', { class: 'tiny muted' }, [showPrice ? (it.price_twd !== null ? nt(it.price_twd) : '還沒有價格') : null, it.ocr_message || it.note || null, dt(it.created_at)].filter(Boolean).join('・'))),
-        canQuote && it.source === 'image'
+          h('div', { class: 'tiny ' + (it.can_buy ? 'ok-ink' : 'warn-ink') }, (it.can_buy ? '✓ ' : '✋ ') + it.buy_hint),
+          h('div', { class: 'tiny muted' }, [showPrice ? (it.price_twd !== null ? nt(it.price_twd) : '還沒有價格') : null,
+            it.stage === 'ordered' ? null : (it.ocr_message || it.note || null), dt(it.created_at)].filter(Boolean).join('・'))),
+        canQuote && it.source === 'image' && it.stage !== 'ordered'
           ? h('button', { class: 'btn sm' + (it.needs_quote ? ' primary' : ''), type: 'button', onClick: () => quoteDialog(it) }, it.price_twd === null ? '報價' : '改價')
           : null));
   };
@@ -92,5 +125,5 @@ export async function render(root, ctx) {
   };
 
   search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => load().catch(fail), 300); });
-  await load();
+  if (data && !search.value.trim()) draw(); else await load();
 }

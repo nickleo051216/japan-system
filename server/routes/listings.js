@@ -79,13 +79,21 @@ post('/api/v1/listings/upload', async ({ actor, body }) => {
 
 get('/api/v1/listings/drafts', async ({ actor }) => {
   auth.requireCap(actor, 'broadcast');
-  const rows = await db.all("SELECT * FROM listing_drafts WHERE status = 'draft' ORDER BY created_at, draft_id LIMIT 100");
+  // 023 之後：登記採買拍的商品照（purpose = 'purchase'）也放在這張表，但不屬於這裡的草稿清單。
+  let rows;
+  try {
+    rows = await db.all("SELECT * FROM listing_drafts WHERE status = 'draft' AND purpose = 'listing' ORDER BY created_at, draft_id LIMIT 100");
+  } catch (e) {
+    if (e.code !== '42703') throw e;   // 023 還沒跑：沒有 purpose 欄，全部都是上架草稿
+    rows = await db.all("SELECT * FROM listing_drafts WHERE status = 'draft' ORDER BY created_at, draft_id LIMIT 100");
+  }
   return ok(await shape(rows));
 });
 
 async function draftOf(id) {
   const d = await db.one('SELECT * FROM listing_drafts WHERE draft_id = ?', String(id || ''));
-  if (!d) throw err('DRAFT_NOT_FOUND', '找不到這張照片（可能已經刊登或移除了）', 404);
+  // 登記採買拍的商品照（023）不是上架草稿：不能從這裡改或刊登。
+  if (!d || d.purpose === 'purchase') throw err('DRAFT_NOT_FOUND', '找不到這張照片（可能已經刊登或移除了）', 404);
   if (d.status !== 'draft') throw err('ALREADY_POSTED', d.status === 'posted' ? '這張已經刊登了' : '這張已經移除了', 409);
   return d;
 }
@@ -208,4 +216,4 @@ async function listingResult(body) {
   return { listing_id: id, applied: apply, reason: apply ? null : '店主已經改過，不覆蓋', draft: await one(id) };
 }
 
-module.exports = { claimListingJobs, listingResult };
+module.exports = { claimListingJobs, listingResult, one, IMG, IMG_MAX };

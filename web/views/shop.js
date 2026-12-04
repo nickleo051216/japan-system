@@ -149,14 +149,16 @@ export async function render(root, ctx) {
   }, '開喊單');
 
   root.append(h('div', { class: 'card', id: 'new-broadcast' },
-    h('div', { class: 'card-head' }, h('h2', {}, '開喊單')),
+    // 2026-12-04 周小姐分不清兩個上傳入口：標題旁邊直接寫「這區是做什麼的」，配一張小示意圖。
+    h('div', { class: 'card-head up-head' }, h('h2', {}, '開喊單'),
+      h('span', { class: 'up-what' }, upDiagram('one'), h('span', {}, h('b', {}, '一件商品・多角度照片'), h('br'), '最多 4 張，客人看到 2×2'))),
     h('div', { class: 'card-body' },
       batchBanner,
       h('div', { class: 'row', style: 'gap:10px;margin-bottom:12px;align-items:center' },
         h('label', { class: 'btn primary', style: 'min-height:52px;font-size:16px;padding:10px 20px' }, '📷 拍商品照', b.photo),
-        h('label', { class: 'btn' }, '從相簿選（可多張）', b.album),
+        h('label', { class: 'btn' }, '從相簿選（同一件，最多 4 張）', b.album),
         previews),
-      h('div', { class: 'tiny muted', style: 'margin:-6px 0 10px' }, `最多 ${MAX_PHOTOS} 張，第 1 張是封面；客人「每日連線」會拼成 2×2。`),
+      h('div', { class: 'tiny muted', style: 'margin:-6px 0 10px' }, `這裡的照片都是「同一件商品」：最多 ${MAX_PHOTOS} 張，第 1 張是封面；客人「每日連線」會拼成 2×2。要一次上架很多件不同商品，請用下面的「多張照片上架」。`),
       h('div', { class: 'row', style: 'flex-wrap:wrap;gap:10px' },
         batchField,
         h('label', { class: 'field', style: 'min-width:240px' }, h('span', {}, '品名'), b.name),
@@ -232,6 +234,22 @@ export async function render(root, ctx) {
           try { await POST('/api/v1/broadcast/close', { send_id: x.send_id }); toast(`${x.send_id} 已截止`); ctx.reload(); }
           catch (e) { fail(e); } } }, '提前截止') : null))));
   }
+}
+
+/**
+ * 兩個上傳入口的小示意圖（2026-12-04）。
+ *   one  ：四張照片 → 一個商品框（開喊單：一件商品、多角度）
+ *   many ：三張照片各自 → 三個商品框（多張照片上架：一張一件）
+ * 用 CSS 方塊畫，不用圖檔；aria-hidden，旁邊的文字才是說明。
+ */
+function upDiagram(kind) {
+  const ph = () => h('i', { class: 'ud-ph' });
+  const box = (...kids) => h('i', { class: 'ud-box' }, ...kids);
+  if (kind === 'one') {
+    return h('span', { class: 'ud', 'aria-hidden': 'true' }, h('i', { class: 'ud-grid' }, ph(), ph(), ph(), ph()), h('i', { class: 'ud-arrow' }, '→'), box('1 件'));
+  }
+  return h('span', { class: 'ud many', 'aria-hidden': 'true' },
+    ...[1, 2, 3].map((n) => h('i', { class: 'ud-pair' }, ph(), h('i', { class: 'ud-arrow' }, '→'), box(`${n}`))));
 }
 
 /**
@@ -411,10 +429,11 @@ async function listingCard(ctx, info, batchNameInput) {
   });
 
   box.append(
-    h('summary', { class: 'card-head' }, h('h2', {}, '多張照片上架'), h('span', { class: 'tiny muted' }, '一張照片＝一件商品，AI 讀品名和台幣售價')),
+    h('summary', { class: 'card-head up-head' }, h('h2', {}, '多張照片上架'),
+      h('span', { class: 'up-what' }, upDiagram('many'), h('span', {}, h('b', {}, '一張照片＝一件商品'), h('br'), '一次上架很多件，AI 讀品名和價格'))),
     h('div', { class: 'card-body' },
       h('div', { class: 'row', style: 'gap:8px' },
-        h('label', { class: 'btn primary' }, '選擇商品照片（可多選）', album),
+        h('label', { class: 'btn primary' }, '選很多件商品的照片', album),
         h('label', { class: 'btn' }, '📷 拍照', camera), status),
       h('div', { class: 'tiny muted', style: 'margin:8px 0' }, '照片上貼台幣價格標（例如 $390）最準。讀不到價錢的，請自己填。'),
       list, errBox,

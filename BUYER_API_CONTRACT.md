@@ -447,6 +447,18 @@ BASE=https://<部署網址>/api/v1 node scripts/buyer-contract.test.js
 
 ---
 
+## 4.7 v1.9 後台變更（2026-12-04，周小姐手機實測；023）
+
+**前台不用改**，買家端點和形狀都沒變。這次只動後台 API（記在這裡讓兩邊知道）：
+
+| # | 變更 | 後台端點 |
+|---|---|---|
+| 1 | 掃標籤「📷 拍商品」：上傳商品或價格標籤照片，走既有 n8n 拍照辨識（`kind: listing`），自動填品名和台幣售價；登記時帶 `photo_id`，照片放進客人的購物車／訂單品項 | `POST /purchase/photo`、`GET /purchase/photo?photo_id=`、`POST /purchase/record`（+`photo_id`）、`GET /purchase/lookup`（+`best`） |
+| 2 | 客人購物車併進連線採買清單：每件多 `stage`（`quote｜confirm｜checkout｜ordered`）、`stage_zh`、`buy_hint`、`can_buy`；整包多 `stages`、`can_quote`；`?include_ordered=1` 列出最近 14 天已結帳的 | `GET /carts/admin-list` |
+| 3 | 報價只有店主能用（小幫手 `403 FORBIDDEN`） | `POST /carts/quote` |
+
+唯一跟前台有關的副作用：小幫手用「📷 拍商品」登記到購物車的 CartItem，`image_url` 會有照片。
+
 ## 4.8 v1.8 變更（2026-11-26，周小姐示範站的 4 個功能；022）
 
 | # | 變更 | 端點 |
