@@ -16,6 +16,7 @@ const { ok } = require('../lib/http');
 const { now, uid, nextOrderId } = require('../lib/ids');
 const storage = require('../lib/storage');
 const checkoutPrefs = require('../lib/checkout-prefs');
+const schema = require('../lib/schema');
 const { orderShape, statementShape, bget, bpost, err, num, int } = require('./buyer');
 
 async function myOrder(orderId, user) {
@@ -74,15 +75,38 @@ bpost('/api/v1/orders/checkout', async ({ me, body }) => {
   const subtotal = items.reduce((a, i) => a + (num(i.price_twd) || 0) * i.qty, 0);
   const fee = await feeFor(pickupType, subtotal);
 
+  // 2026-12-04 結帳金額保護：前台確認視窗給客人看的總額（expected_total）跟後端現在算的不一樣
+  // （例如開著舊頁面的時候，店主改了運費或價目表），就不要成立訂單，回新的金額讓客人重新確認。
+  // 沒帶 expected_total 的舊前台照舊。
+  if (body.expected_total !== undefined && body.expected_total !== null && body.expected_total !== '') {
+    const expected = Number(body.expected_total);
+    if (!Number.isFinite(expected)) throw err('BAD_EXPECTED_TOTAL', 'expected_total 要是數字');
+    if (Math.round(expected) !== Math.round(subtotal + fee)) {
+      const fmt = (v) => 'NT$' + Math.round(v).toLocaleString('en-US');
+      throw Object.assign(new Error(`金額有更新：現在是 ${fmt(subtotal + fee)}（原本畫面上是 ${fmt(expected)}），請確認後再送出`), {
+        code: 'PRICE_CHANGED', status: 409,
+        details: {
+          expected_total: Math.round(expected), subtotal, ship_fee: fee, total: subtotal + fee,
+          items: items.map((i) => ({ cart_id: i.cart_id, name: i.name, qty: i.qty, unit_price_twd: num(i.price_twd) || 0 })),
+        },
+      });
+    }
+  }
+  // 2026-12-04（024）：收件人。前台可以帶 recipient_name，沒帶用會員資料的收件人，再沒有用 LINE 顯示名稱。
+  const recipient = (body.recipient_name !== undefined && body.recipient_name !== null && String(body.recipient_name).trim())
+    ? String(body.recipient_name).trim().slice(0, 30)
+    : (me.recipient_name || me.display_name || me.nickname || null);
+  const has024 = await schema.hasColumn('orders', 'recipient_name');
+
   const orderId = await db.tx(async () => {
     const id = await nextOrderId(db);
     const batch = await currentBatch();
     await db.run(
       `INSERT INTO orders (order_id, line_user_id, batch, status, payment_status, total_twd,
-                           ship_fee_twd, pickup, pickup_addr, invoice, note, created_at)
-       VALUES (?,?,?,'待確認','待付款',?,?,?,?,?,?,?)`,
+                           ship_fee_twd, pickup, pickup_addr, invoice, note, created_at${has024 ? ', recipient_name' : ''})
+       VALUES (?,?,?,'待確認','待付款',?,?,?,?,?,?,?${has024 ? ',?' : ''})`,
       id, me.line_user_id, batch, subtotal + fee, fee,
-      pickup, pickupAddr, invoice, filled.note || null, now());
+      pickup, pickupAddr, invoice, filled.note || null, now(), ...(has024 ? [recipient] : []));
     for (const i of items) {
       // 尺寸（012）有選才寫，正式庫還沒跑 012 時結帳照常。
       const sized = i.size !== undefined && i.size !== null;

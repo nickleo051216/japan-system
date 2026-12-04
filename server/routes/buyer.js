@@ -22,6 +22,7 @@ const shipfee = require('../lib/shipfee');
 const storage = require('../lib/storage');
 const drops = require('../lib/drops');
 const { currentBatch } = require('../lib/batch');
+const schema = require('../lib/schema');
 const { get, post, ok } = require('../lib/http');
 const { now, uid } = require('../lib/ids');
 
@@ -99,6 +100,8 @@ const memberShape = (m) => ({
   status: m.status, role: m.role, phone: m.phone,
   cvs_brand: m.cvs_brand, cvs_store_id: m.cvs_store_id, cvs_store_name: m.cvs_store_name,
   cvs_addr: m.cvs_addr, home_addr: m.home_addr, carrier: m.carrier,
+  // 2026-12-04（024）：收件人姓名。沒填是 null，寄送時用 display_name。
+  recipient_name: m.recipient_name || null,
   shout_drops: m.shout_drops, bound_at: m.bound_at, created_at: m.created_at,
 });
 
@@ -107,6 +110,8 @@ const statementShape = (s) => ({
   total_amount: num(s.total_amount), payment_status: s.payment_status, payway: s.payway || null,
   last_five_matched: s.last_five_matched || null, created_at: s.created_at, paid_at: s.paid_at || null,
   invoice_no: s.invoice_no || null, invoice_at: s.invoice_at || null, v_account: s.v_account || null,
+  // 2026-12-04：ATM 虛擬帳號的銀行代碼和繳費期限（前台 M.stmt 有讀；ATM 開通前都是 null）
+  v_bank: s.v_bank || null, v_expire_at: s.v_expire_at || null,
   // v1.8：回報匯款時有沒有附截圖（截圖本身只有店家看得到）、回報時間
   has_transfer_proof: !!s.transfer_proof, transfer_reported_at: s.transfer_reported_at || null,
 });
@@ -128,6 +133,7 @@ async function orderShape(row) {
     ship_group_id: row.ship_group_id || null,   // v1.6：併單／拆單核准後的出貨單
     parent_order_id: row.parent_order_id || null,
     pickup: row.pickup || '', pickup_addr: row.pickup_addr || '', invoice: row.invoice || '',
+    recipient_name: row.recipient_name || null,   // 2026-12-04（024）
     note: row.note || '', created_at: row.created_at,
     items: items.map((i) => ({
       item_id: i.item_id, name: i.name, qty: i.qty, jpy_taxed: num(i.jpy_taxed),
@@ -156,7 +162,7 @@ async function profileShape(m) {
 bget('/api/v1/me/profile', async ({ me }) => ok(await profileShape(me)));
 
 const ME_FIELDS = ['nickname', 'phone', 'cvs_brand', 'cvs_store_id', 'cvs_store_name',
-  'cvs_addr', 'home_addr', 'carrier'];
+  'cvs_addr', 'home_addr', 'carrier', 'recipient_name'];
 
 bpost('/api/v1/me/update', async ({ me, body }) => {
   if (body.nickname !== undefined && !String(body.nickname).trim()) {
@@ -168,7 +174,13 @@ bpost('/api/v1/me/update', async ({ me, body }) => {
   if (body.carrier) {
     if (!/^\/[0-9A-Z.+-]{7}$/.test(String(body.carrier))) throw err('BAD_CARRIER', '載具格式不正確');
   }
-  const fields = ME_FIELDS.filter((f) => body[f] !== undefined);
+  if (body.recipient_name !== undefined && body.recipient_name !== null && String(body.recipient_name).trim().length > 30) {
+    throw err('BAD_RECIPIENT', '收件人姓名最多 30 個字');
+  }
+  if (typeof body.recipient_name === 'string') body.recipient_name = body.recipient_name.trim();
+  // 024 還沒跑：沒有 recipient_name 欄，先略過這一欄，其他照存（回應裡會是 null）。
+  const has024 = await schema.hasColumn('members', 'recipient_name');
+  const fields = ME_FIELDS.filter((f) => body[f] !== undefined && (f !== 'recipient_name' || has024));
   if (fields.length) {
     const sets = fields.map((f) => `${f} = ?`).join(', ');   // 欄名來自上面的白名單，非使用者輸入
     await db.run(`UPDATE members SET ${sets} WHERE line_user_id = ?`,
@@ -180,13 +192,34 @@ bpost('/api/v1/me/update', async ({ me, body }) => {
 // ---- 3 首頁 ----------------------------------------------------------------
 
 const BROADCAST_HISTORY_DAYS = 7;
+const PAYMENT_DEADLINE_DEFAULT = 2;
+
+/**
+ * 這位客人現在按得下去的付款方式（2026-12-04）。規則跟 /statements/pay-init 一樣：
+ *   bank   ：店家收款帳號（銀行、代碼、帳號）都填了
+ *   credit ：綠界目前環境的金鑰驗證過、有回傳網址；測試環境只給店家自己的帳號
+ */
+async function paywaysEnabled(me) {
+  const out = [];
+  const s = Object.fromEntries((await db.all(
+    "SELECT key, value FROM settings WHERE key IN ('bank_name','bank_code','bank_account')")).map((r) => [r.key, r.value]));
+  if (s.bank_name && s.bank_code && s.bank_account) out.push('bank');
+  try {
+    const ecpay = require('../lib/ecpay');
+    const config = require('../lib/config');
+    const env = await ecpay.currentEnv();
+    const creds = await ecpay.credentials(env);
+    if (creds && creds.verified && config.ecpayReturnUrl && !(env === 'stage' && me.role === 'buyer')) out.push('credit');
+  } catch (e) { console.warn('[home] 讀不到金流設定，先不顯示信用卡：', e.message); }
+  return out;
+}
 const signBroadcasts = async (rows) => {
   await storage.resolve(rows, 'image_url');
   return storage.resolveList(rows, 'images');
 };
 
 bget('/api/v1/home/summary', async ({ me }) => {
-  const [shopRows, batch, priceTable, broadcast, watch, todo] = await Promise.all([
+  const [shopRows, batch, priceTable, broadcast, watch, todo, payways] = await Promise.all([
     db.all('SELECT key, value FROM settings'),
     currentBatch().then((b) => (b ? db.one('SELECT * FROM batches WHERE batch = ?', b) : null)),
     price.table(),
@@ -200,7 +233,11 @@ bget('/api/v1/home/summary', async ({ me }) => {
         (SELECT count(*) FROM statements WHERE line_user_id = ? AND payment_status <> '已核對') AS unpaid_statements,
         (SELECT count(*) FROM cart_items WHERE line_user_id = ? AND status = 'pending') AS pending_cart`,
       me.line_user_id, me.line_user_id),
+    paywaysEnabled(me),
   ]);
+  // 2026-12-04：團卡的「N 人已下單」—— 本團已下單（沒取消）的不重複客人數。
+  const joined = batch ? Number((await db.one(
+    "SELECT count(DISTINCT line_user_id) AS n FROM orders WHERE batch = ? AND status <> '已取消'", batch.batch)).n) : 0;
   const s = Object.fromEntries(shopRows.map((r) => [r.key, r.value]));
   const waitlisted = new Set(watch.map((w) => w.item_ref));
   const t = Date.now();
@@ -218,7 +255,11 @@ bget('/api/v1/home/summary', async ({ me }) => {
       // 合約 v1.1 #5：缺值時前台改引導信用卡／ATM，所以直接給一個旗標，
       // 不要逼前台去判斷空字串。
       bank_ready: !!(s.bank_name && s.bank_code && s.bank_account),
-      payment_deadline_days: int(s.payment_deadline_days),
+      // 沒設定時用預設 2 天（跟後台「付款期限」、逾期提醒同一個預設值），不會是 null。
+      payment_deadline_days: int(s.payment_deadline_days) || PAYMENT_DEADLINE_DEFAULT,
+      // 2026-12-04：現在真的能用的付款方式。'bank' 匯款（收款帳號填好）、'credit' 線上刷卡（綠界開通）。
+      // 前台只顯示這裡有的；ATM 虛擬帳號還沒開通，不會出現。
+      payways_enabled: payways,
       bulky_add_min: int(s.bulky_add_min), bulky_add_max: int(s.bulky_add_max),
       statement_days: s.statement_days || statementDays.DEFAULT,
       // 下一個結算日（台灣日期 YYYY-MM-DD），前台顯示「下次結算」用。v1.6
@@ -234,6 +275,7 @@ bget('/api/v1/home/summary', async ({ me }) => {
     batch: batch ? {
       batch: batch.batch, name: batch.name, region: batch.region, close_at: batch.close_at,
       buy_at: batch.buy_at, back_at: batch.back_at, ship_at: batch.ship_at, stage: batch.stage,
+      joined,
     } : null,
     price_table: priceTable,
     // 喊單照片存的是 `storage:` 參照（私有 bucket），給前台前換成 15 分鐘的簽名網址。

@@ -107,7 +107,7 @@ export async function render(root, ctx) {
     h('span', {}, '這一趟叫什麼？（還沒開團，會一起開）'), b.batchName);
   const batchBanner = info.batch
     ? h('div', { class: 'small muted row', style: 'margin-bottom:10px;gap:8px' }, `會開在目前這一團：${info.batch.name || info.batch.batch}（${info.batch.batch}）`,
-      session.can('settings.write') ? h('button', { class: 'btn sm ghost', type: 'button', onClick: () => editBatchDialog(info.batch, ctx) }, '改團名／截單時間') : null)
+      session.can('settings.write') ? h('button', { class: 'btn sm ghost', type: 'button', onClick: () => editBatchDialog(info.batch, ctx) }, '改團名・日期・進度') : null)
     : h('div', { class: 'banner warn' }, '還沒開團。喊單要放在某一趟採買底下，請在下面填「這一趟叫什麼」，按「開喊單」時系統會一起開團。'
         + (canBatch ? '也可以先到上面「開團」自己填團號。' : ''));
 
@@ -282,7 +282,9 @@ export function compressImage(file, maxSide = 1200, quality = 0.85) {
  */
 /**
  * 改團名／截單時間（2026-11-26：團名不小心填成「0」也改得回來）。團號不能改。
+ * 2026-12-04：一起改前台團卡上的地區、採買／回台／出貨日、進度（以前開團後就改不了，前台進度永遠停在第一步）。
  */
+export const STAGES = ['收單中', '日本採買中', '回台中', '台灣出貨中', '這團完成'];
 function editBatchDialog(batch, ctx) {
   const local = (iso) => {
     if (!iso) return '';
@@ -291,19 +293,34 @@ function editBatchDialog(batch, ctx) {
   };
   const name = h('input', { type: 'text', maxlength: '40', value: batch.name || '', placeholder: '例：11/20 大阪採買' });
   const close = h('input', { type: 'datetime-local', value: local(batch.close_at) });
+  const region = h('input', { type: 'text', maxlength: '20', value: batch.region || '', placeholder: '例：大阪' });
+  const dateIn = (v, ph) => h('input', { type: 'text', maxlength: '20', value: v || '', placeholder: ph });
+  const buyAt = dateIn(batch.buy_at, '例：12/10～12/12');
+  const backAt = dateIn(batch.back_at, '例：12/13');
+  const shipAt = dateIn(batch.ship_at, '例：12/16 起');
+  const stage = h('select', {}, ...STAGES.map((label, i) => h('option', { value: String(i), selected: Number(batch.stage || 0) === i }, `${i + 1}. ${label}`)));
   const errBox = h('div', { class: 'tiny', role: 'alert', style: 'color:var(--red)' });
   modal(`改團名（${batch.batch}）`, h('div', {},
     h('label', { class: 'field' }, h('span', {}, '這一趟叫什麼'), name),
     h('label', { class: 'field' }, h('span', {}, '截單時間（選填，空白＝不設）'), close),
-    h('div', { class: 'tiny muted' }, '團號不能改：喊單、訂單、對帳單都掛在團號底下。'),
+    h('label', { class: 'field' }, h('span', {}, '現在走到哪一步（客人首頁團卡的進度條）'), stage),
+    h('div', { class: 'row', style: 'gap:8px' },
+      h('label', { class: 'field', style: 'flex:1;min-width:120px' }, h('span', {}, '地區'), region),
+      h('label', { class: 'field', style: 'flex:1;min-width:120px' }, h('span', {}, '採買日'), buyAt)),
+    h('div', { class: 'row', style: 'gap:8px' },
+      h('label', { class: 'field', style: 'flex:1;min-width:120px' }, h('span', {}, '回台日'), backAt),
+      h('label', { class: 'field', style: 'flex:1;min-width:120px' }, h('span', {}, '出貨日'), shipAt)),
+    h('div', { class: 'tiny muted' }, '這些都會顯示在客人首頁的團卡上。團號不能改：喊單、訂單、對帳單都掛在團號底下。'),
     errBox), [{
     label: '儲存', primary: true,
     onClick: async (closeModal) => {
       errBox.textContent = '';
       try {
         await POST('/api/v1/settings/batch/update', { batch: batch.batch, name: name.value.trim(),
-          close_at: close.value ? new Date(close.value + ':00+08:00').toISOString() : null });
-        closeModal(); toast('已更新團名'); ctx.reload();
+          close_at: close.value ? new Date(close.value + ':00+08:00').toISOString() : null,
+          region: region.value.trim() || null, buy_at: buyAt.value.trim() || null, back_at: backAt.value.trim() || null,
+          ship_at: shipAt.value.trim() || null, stage: Number(stage.value) });
+        closeModal(); toast('已更新這一團的資料'); ctx.reload();
       } catch (e) { errBox.textContent = e.message; }
     },
   }]);

@@ -104,13 +104,13 @@ export const statusTag = (s) => h('span', { class: 'tag ' + (STATUS_TONE[s] || '
 // more: true 的是設定類，排在最後、用一條細線隔開。
 // sub 是每頁大標底下的灰色副標。
 const ROUTES = [
-  { path: 'dashboard', title: '營運總覽', eyebrow: 'OVERVIEW', cap: 'order.read', mod: () => import('./views/dashboard.js'),
+  { path: 'dashboard', live: true, title: '營運總覽', eyebrow: 'OVERVIEW', cap: 'order.read', mod: () => import('./views/dashboard.js'),
     sub: '先看照片需求，再確認許願與付款，最後安排出貨。' },
   { path: 'shop', title: '照片喊單採買', cap: 'broadcast', mod: () => import('./views/shop.js'),
     sub: '拍照開喊單、調整數量，客人在 LINE 上＋1。' },
   { path: 'helper', title: '小幫手批次請款', cap: 'procurement.write', mod: () => import('./views/helper.js'),
     sub: '採買完一批一起拍收據請款，送給代購主核對。' },
-  { path: 'board', title: '連線採買清單', cap: 'procurement.read', mod: () => import('./views/board.js'),
+  { path: 'board', live: true, title: '連線採買清單', cap: 'procurement.read', mod: () => import('./views/board.js'),
     sub: '看照片、對款式、確認數量，一單一單帶回家。客人購物車裡還沒結帳的東西，也在「🛒 客人購物車」看得到。' },
   { path: 'wishes', title: '許願報價與回覆', cap: 'order.read', mod: () => import('./views/wishes.js'),
     sub: '找到可採購商品、先報價，再確認客人的購買意願。' },
@@ -118,11 +118,11 @@ const ROUTES = [
     sub: '大家最想要的，排在最前面。' },
   { path: 'ship-requests', title: '拆併單出貨', cap: 'order.read', mod: () => import('./views/ship-requests.js'),
     sub: '客人申請併單或先寄，確認運費後產生出貨單。' },
-  { path: 'statements', title: '付款與發票備註', cap: 'payment.reconcile', mod: () => import('./views/statements.js'),
+  { path: 'statements', live: true, title: '付款與發票備註', cap: 'payment.reconcile', mod: () => import('./views/statements.js'),
     sub: '每月結算對帳單、核對客人匯款。' },
   { path: 'costs', title: '營運成本表', cap: 'order.read.cost', mod: () => import('./views/costs.js'),
     sub: '小幫手請款核准後自動記成本；日幣、韓幣、台幣分開加總。' },
-  { path: 'orders', title: '訂單管理', cap: 'order.read', mod: () => import('./views/orders.js'),
+  { path: 'orders', live: true, title: '訂單管理', cap: 'order.read', mod: () => import('./views/orders.js'),
     sub: '商品、客人與每一步進度，都有對照紀錄。' },
   { path: 'packing', title: '看圖理貨與出貨', cap: 'shipment.write', mod: () => import('./views/packing.js'),
     sub: '對照客人當初的照片撿貨裝箱。' },
@@ -214,6 +214,12 @@ export const closeNav = () => {};
  */
 function pageHead(r, mod, ctx) {
   const actions = h('div', { class: 'ph-actions' });
+  if (r.live) {
+    // 2026-12-04：會自動更新的頁面，右上角寫「更新於 hh:mm」，也可以手動按「↻ 更新」。
+    live.stamp = h('span', { class: 'tiny muted live-stamp' });
+    actions.append(live.stamp, h('button', { class: 'btn sm', type: 'button', onClick: () => refreshNow(true) }, '↻ 更新'));
+    stampNow();
+  }
   if (mod && typeof mod.exportBackup === 'function') {
     actions.append(h('button', { class: 'btn sm', type: 'button', onClick: async () => {
       try { await mod.exportBackup(ctx); } catch (e) { fail(e); }
@@ -435,10 +441,53 @@ export async function boot() {
   route();
 }
 
-async function route() {
+/**
+ * 後台自動更新（2026-12-04 總指揮全面檢查：後台每頁只在打開時抓一次，客人那邊變了店家看不到）。
+ * 「營運總覽」「訂單管理」「連線採買清單（含客人購物車）」「付款與發票備註」(ROUTES 的 live: true)：
+ *   - 分頁從背景回到前景時重抓
+ *   - 停留時每 60 秒重抓一次
+ *   - 使用者正在輸入、或開著視窗時不打斷（等下一輪）
+ * 頁面可以用 ctx.onRefresh(fn) 註冊自己的重抓（保留篩選、捲動位置）；沒註冊的就整頁靜靜重畫。
+ */
+const LIVE_MS = 60_000;
+const live = { timer: null, handler: null, stamp: null, path: null, busy: false };
+const two = (n) => String(n).padStart(2, '0');
+function stampNow() {
+  if (!live.stamp) return;
+  const d = new Date();
+  live.stamp.textContent = `更新於 ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+function userBusy() {
+  const m = document.getElementById('modal');
+  if (m && !m.hidden) return true;
+  const a = document.activeElement;
+  if (a && a.closest && a.closest('#view') && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return true;
+  return false;
+}
+async function refreshNow(force = false) {
+  if (!live.path || live.busy) return;
+  if (!force && (document.hidden || userBusy())) return;
+  live.busy = true;
+  try {
+    if (live.handler) await live.handler();
+    else await route({ silent: true });
+    stampNow();
+  } catch (e) {
+    if (force) fail(e);
+  } finally { live.busy = false; }
+}
+function startLive(r) {
+  clearInterval(live.timer);
+  live.path = r.live ? r.path : null;
+  if (!r.live) { live.handler = null; live.stamp = null; return; }
+  live.timer = setInterval(() => refreshNow(false), LIVE_MS);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshNow(false); });
+
+async function route(opts = {}) {
   if (!session.member) return;
-  // 換頁時把上一頁開著的視窗收掉 —— 不然它會蓋在新頁面上，按什麼都沒反應。
-  closeModal();
+  // 換頁時把上一頁開著的視窗收掉 —— 不然它會蓋在新頁面上，按什麼都沒反應。（自動更新不收）
+  if (!opts.silent) closeModal();
   const { path, query } = parseHash();
   // 2026-12-04：「客人購物車」頁籤併進「連線採買清單」。舊連結（LINE 訊息、書籤）轉過去。
   if (path === 'carts') {
@@ -450,31 +499,37 @@ async function route() {
     const first = ROUTES.find((x) => session.can(x.cap));
     if (first && first.path !== path) { location.hash = `#/${first.path}`; return; }
   }
-  renderMasthead();
-  renderPills(r.path);
+  const silent = !!opts.silent && live.path === r.path;
+  if (!silent) { renderMasthead(); renderPills(r.path); }
   const view = document.getElementById('view');
   // 轉圈圈一直顯示到這一頁的資料都拿到為止。頁面先畫在隱藏的容器裡，畫完才換上 ——
   // 不然會先清空、再等 API，中間是一段白畫面，看起來像當掉。
   const seq = ++routeSeq;
   const spinner = h('div', { class: 'loading', role: 'status' }, h('span', { class: 'spinner' }), '載入中…');
   const holder = h('div', { hidden: true });
-  view.replaceChildren(spinner, holder);
+  // 靜靜重畫（自動更新）：舊的畫面留著，新的畫好才換上，捲動位置不變。
+  if (silent) view.append(holder); else view.replaceChildren(spinner, holder);
+  const scrollY = window.scrollY;
   try {
     const mod = await r.mod();
-    const ctx = { query, setTopbar: () => {}, reload: route };
+    live.handler = null;
+    const ctx = { query, setTopbar: () => {}, reload: () => route(), onRefresh: (fn) => { live.handler = fn; } };
     holder.append(pageHead(r, mod, ctx));
     const body = h('div', { class: 'page-body' });
     holder.append(body);
     await mod.render(body, ctx);
     if (seq !== routeSeq) return; // 載入途中又換了頁：這一頁作廢，不要蓋掉新的
-    spinner.remove();
+    if (silent) { view.replaceChildren(holder); window.scrollTo(0, scrollY); } else spinner.remove();
     holder.hidden = false;
+    if (!silent) startLive(r);
   } catch (e) {
     if (seq !== routeSeq) return;
+    if (silent) { holder.remove(); throw e; }
     view.replaceChildren(h('div', { class: 'card' }, h('div', { class: 'empty' }, e.message || '載入失敗')));
+    startLive({});
   }
 }
 let routeSeq = 0;
 
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => route());
 boot();

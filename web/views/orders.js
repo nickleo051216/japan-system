@@ -40,6 +40,7 @@ export async function render(root, ctx) {
       tbody)));
   root.append(card);
 
+  ctx.onRefresh(() => load());   // 2026-12-04 自動更新：保留篩選和搜尋
   async function load() {
     const qs = new URLSearchParams();
     if (state.status === UNPAID) qs.set('unpaid', '1');
@@ -70,6 +71,12 @@ export async function render(root, ctx) {
       o.paid ? h('span', { class: 'tag green' }, '已付款') : h('span', { class: 'tag amber' }, '未付款'),
       session.can('order.read.price') ? h('span', { class: 'tag' }, nt(o.total_twd)) : null,
       h('span', { class: 'muted small' }, `${o.nickname}　${dt(o.created_at)}`)));
+    // 2026-12-04（024）：寄到哪裡、收件人是誰（客人在前台「收件地址」填的）
+    if (o.pickup || o.recipient_name) {
+      body.append(h('div', { class: 'small', style: 'margin:-4px 0 10px' }, h('b', {}, '寄送：'),
+        [o.pickup, o.pickup_addr].filter(Boolean).join('　') || '—',
+        o.recipient_name ? h('span', {}, '　收件人 ', h('b', {}, o.recipient_name)) : null));
+    }
 
     body.append(h('table', {}, h('tbody', {}, ...o.items.map((i) => h('tr', {},
       h('td', { style: 'width:60px' }, h('img', { class: 'thumb', src: i.source_image_url || i.image_url, alt: i.name_zh })),

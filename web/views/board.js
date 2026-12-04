@@ -39,8 +39,10 @@ export async function render(root, ctx) {
   let rows = [];
   let batch = '';
   let carts = null;   // 客人購物車清單（看不到的角色就是 null，chip 不顯示）
+  const cartState = { stage: '', photoOnly: null };   // 客人購物車裡選的篩選（自動更新後保留）
   const canCarts = session.can('order.read');
 
+  ctx.onRefresh(() => load());   // 2026-12-04 自動更新：保留篩選 chip
   async function load() {
     const [d, c] = await Promise.all([
       GET('/api/v1/procurement/board' + (ctx.query.batch ? `?batch=${encodeURIComponent(ctx.query.batch)}` : '')),
@@ -73,7 +75,7 @@ export async function render(root, ctx) {
     if (filter === 'carts' && carts) {
       const panel = h('div', {});
       wrap.append(panel);
-      mountCarts(panel, { data: carts, only: ctx.query.only }).catch(fail);
+      mountCarts(panel, { data: carts, only: ctx.query.only, state: cartState }).catch(fail);
       return;
     }
     // 採購線（日本線／韓國線…）：商品資料庫有填才會出現；沒填的算「待分類」。

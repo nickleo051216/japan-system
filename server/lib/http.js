@@ -40,7 +40,7 @@ function match(method, pathname) {
 }
 
 const ok = (data) => ({ ok: true, data, error: null });
-const fail = (code, message) => ({ ok: false, data: null, error: { code, message } });
+const fail = (code, message, details) => ({ ok: false, data: null, error: details ? { code, message, details } : { code, message } });
 
 function send(res, status, payload) {
   const body = JSON.stringify(payload);
