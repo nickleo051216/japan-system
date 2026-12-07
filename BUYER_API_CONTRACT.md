@@ -140,8 +140,8 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 ### 2. `POST /me/update`
 可更新欄位：`nickname phone cvs_brand cvs_store_id cvs_store_name cvs_addr home_addr carrier`（未帶的不動）
 - `nickname` 空白 → `BAD_NICKNAME`；跟別人重複（不分大小寫）→ `409 NICKNAME_TAKEN`（2026-12-07）
-- `phone` 不符 `^09\d{2}-?\d{3}-?\d{3}$` → `BAD_PHONE`
-- `carrier` 不符 `^/[0-9A-Z.+-]{7}$` → `BAD_CARRIER`
+- `phone` 去掉「-」和空白後不符 `^09\d{8}$` → `BAD_PHONE`；存純數字 10 碼（2026-12-07）
+- `carrier` 手機條碼 `^/[0-9A-Z.+-]{7}$` 或自然人憑證 `^[A-Z]{2}\d{14}$`（2026-12-07），都不是 → `BAD_CARRIER`
 - 回：更新後的會員資料
 
 ### 3. `GET /home/summary`
@@ -457,6 +457,8 @@ BASE=https://<部署網址>/api/v1 node scripts/buyer-contract.test.js
 | 3 | **新錯誤碼 `409 NICKNAME_TAKEN`**：改暱稱跟別人一樣（不分大小寫、前後空白）。新客人第一次登入時 LINE 名稱撞名不會再 500，而是自動加尾碼（例「小美#3f2a」，LINE userId 末 4 碼；再撞用末 8 碼、再撞加亂數） | `POST /me/update`、LIFF 第一次登入 |
 | 4 | **Idempotency-Key 同時送兩次也只做一次**：以前要第一個做完、第二個才查得到快取；現在同一人同一把 key 的請求會排隊，第二個直接拿第一個的結果。所有買家 POST 都適用（`/wishes/plus`、`/ship-requests/create`、`/cart/add-image` 已用測試確認） | 所有 POST |
 | 5 | `/me/checkout-prefs` 存宅配時帶了 `recipient`、`phone`，會一起寫回會員資料（跟地址同一份） | `POST /me/checkout-prefs` |
+| 6 | Idempotency-Key 的快取鍵是「會員＋端點路徑＋key」，**24 小時後失效**。前台可以用固定前綴的 key（例 `"checkout"`），不會回放到別的客人或別的端點 | 所有 POST |
+| 7 | `/me/update`：`phone` 去掉「-」和空白後要符合 `^09\d{8}$`，存純數字；`carrier` 收手機條碼或自然人憑證（格式錯仍是 `BAD_CARRIER`）；`cvs_store_id` 等欄位送 `""` 等於清空 | `POST /me/update` |
 
 前台要配合：結帳／出貨申請／偏好設定在送出前就擋住缺的欄位；收到 `PICKUP_INCOMPLETE`／`INVOICE_INCOMPLETE` 時用 `details.missing` 標出要補的欄位。
 
