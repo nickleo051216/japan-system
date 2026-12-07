@@ -8,7 +8,7 @@
  *   我的採買清單：/helper/my-list —— 只列我認領的，標出哪些還沒拍收據
  *   批次拍收據請款：
  *     /helper/receipts/upload —— 一次一張（Vercel 一次請求上限 4.5 MB），先存起來還不算請款
- *     /helper/claims/create   —— 把好幾張收據一起送成一張請款單，每張填日幣；可以順便記成本
+ *     /helper/claims/create   —— 把好幾張收據一起送成一張請款單，每張填日幣或台幣（025）；可以順便記成本
  *     /helper/claims          —— 我的請款單
  *     店主 /helper-claims/admin-list、/helper-claims/decide（核准／退回／已付款）
  *
@@ -26,6 +26,23 @@ const { now, uid } = require('../lib/ids');
 const { bpost, err, num } = require('./buyer');
 const { boardRows, recordExpense } = require('./procurement');
 const opCosts = require('../lib/costs');
+const schema = require('../lib/schema');
+
+const CUR = { JPY: '日幣', TWD: '台幣' };
+const twHM = (iso) => {
+  // 標題用的台灣時間：「12/05 晚上 08:33」
+  const d = new Date(new Date(iso).getTime() + 8 * 3600e3);
+  const p2 = (n) => String(n).padStart(2, '0');
+  const h = d.getUTCHours();
+  const part = h < 5 ? '凌晨' : h < 12 ? '早上' : h < 13 ? '中午' : h < 18 ? '下午' : '晚上';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return { md: `${p2(d.getUTCMonth() + 1)}/${p2(d.getUTCDate())}`, hm: `${part} ${p2(h12)}:${p2(d.getUTCMinutes())}` };
+};
+/** 請款單給人看的標題（2026-12-07：不要顯示 CLM_46be… 這種代號）。 */
+function claimTitle(c, n) {
+  const t = twHM(c.created_at);
+  return { title: `${t.md} 請款・${n} 張收據`, subtitle: `${t.md} ${t.hm} 送出`, short_id: String(c.claim_id).slice(-6) };
+}
 
 const ROLE_ZH = { helper: '日本小幫手', packer: '包貨人員' };
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';   // 沒有 0/O、1/I/L，念給對方聽不會搞混
@@ -205,19 +222,43 @@ async function claimShape(c, { withOwner = false } = {}) {
     'SELECT pr.proc_id, p.name_zh FROM procurements pr JOIN products p ON p.sku = pr.sku WHERE pr.proc_id = ANY(?::text[])', procIds) : [];
   const nameOf = new Map(names.map((n) => [n.proc_id, n.name_zh]));
   return {
-    claim_id: c.claim_id, batch: c.batch, status: c.status, status_zh: CLAIM_ZH[c.status],
+    claim_id: c.claim_id, ...claimTitle(c, receipts.length), batch: c.batch, status: c.status, status_zh: CLAIM_ZH[c.status],
     total_jpy: num(c.total_jpy), fx_rate: num(c.fx_rate), total_twd: num(c.total_twd),
+    // 2026-12-07（025）：台幣收據的合計（不用換匯）；日幣部分換成台幣是 total_twd − total_twd_cash
+    total_twd_cash: num(c.total_twd_cash) || 0,
+    total_text: totalText(num(c.total_jpy), num(c.total_twd_cash) || 0, num(c.total_twd)),
     note: c.note || '', decision_note: c.decision_note || '', created_at: c.created_at,
     decided_at: c.decided_at || null, paid_at: c.paid_at || null,
     ...(withOwner ? { nickname: c.nickname, member_no: c.member_no } : {}),
     receipts: receipts.map((r) => ({
-      receipt_id: r.receipt_id, seq: r.seq, amount_jpy: num(r.amount_jpy), note: r.note || '', image_url: r.image_url,
+      receipt_id: r.receipt_id, seq: r.seq, currency: r.currency || 'JPY', amount_jpy: num(r.amount_jpy), amount_twd: num(r.amount_twd),
+      note: r.note || '', image_url: r.image_url,
       items: (r.proc_ids || []).map((id) => {
         const it = (Array.isArray(r.items) ? r.items : []).find((x) => x.proc_id === id);
-        return { proc_id: id, name_zh: nameOf.get(id) || id, unit_cost_jpy: it ? num(it.unit_cost_jpy) : null, qty: it ? it.qty : null };
+        return { proc_id: id, name_zh: nameOf.get(id) || id, unit_cost_jpy: it ? num(it.unit_cost_jpy) : null,
+          unit_cost_twd: it && it.unit_cost_twd !== undefined ? num(it.unit_cost_twd) : null, qty: it ? it.qty : null };
       }),
     })),
   };
+}
+
+/** 「¥7,500 + NT$350 ≈ NT$1,963」：只有一種幣別就只寫那一種。 */
+function totalText(jpy, twdCash, twdTotal) {
+  const y = '¥' + Math.round(jpy || 0).toLocaleString('en-US');
+  const t = (v) => 'NT$' + Math.round(v || 0).toLocaleString('en-US');
+  if (jpy > 0 && twdCash > 0) return `${y} + ${t(twdCash)} ≈ ${t(twdTotal)}`;
+  if (twdCash > 0) return t(twdCash);
+  return `${y} ≈ ${t(twdTotal)}`;
+}
+
+/** 這張收據的幣別和金額。沒帶 currency 是日幣（舊畫面送 amount_jpy）。 */
+function receiptAmount(r, i) {
+  const currency = r.currency === undefined || r.currency === null || r.currency === '' ? 'JPY' : String(r.currency).toUpperCase();
+  if (!CUR[currency]) throw err('BAD_CURRENCY', `第 ${i + 1} 張收據的幣別只能是日幣（JPY）或台幣（TWD）`);
+  const raw = currency === 'TWD' ? (r.amount_twd ?? r.amount) : (r.amount_jpy ?? r.amount);
+  const amt = Number(raw);
+  if (!(Number.isFinite(amt) && amt > 0 && amt <= 10000000)) throw err('BAD_AMOUNT', `第 ${i + 1} 張收據的${CUR[currency]}金額要大於 0`);
+  return { currency, amount: amt };
 }
 
 post('/api/v1/helper/claims/create', async ({ actor, body }) => {
@@ -232,14 +273,18 @@ post('/api/v1/helper/claims/create', async ({ actor, body }) => {
   for (const [i, r] of list.entries()) {
     const row = byId.get(String(r.receipt_id || ''));
     if (!row) throw err('RECEIPT_NOT_FOUND', `第 ${i + 1} 張收據找不到（要先上傳）`, 404);
-    if (row.claim_id) throw err('RECEIPT_USED', `第 ${i + 1} 張收據已經請過款了（${row.claim_id}）`, 409);
-    const amt = Number(r.amount_jpy);
-    if (!(Number.isFinite(amt) && amt > 0 && amt <= 10000000)) throw err('BAD_AMOUNT', `第 ${i + 1} 張收據的日幣金額要大於 0`);
+    if (row.claim_id) throw err('RECEIPT_USED', `第 ${i + 1} 張收據已經請過款了`, 409);
+    receiptAmount(r, i);
     for (const it of Array.isArray(r.items) ? r.items : []) {
       if (!it || !it.proc_id) throw err('BAD_ITEM', `第 ${i + 1} 張收據的品項缺少 proc_id`);
-      if (it.unit_cost_jpy !== undefined && it.unit_cost_jpy !== null && it.unit_cost_jpy !== ''
-        && !(Number(it.unit_cost_jpy) > 0)) throw err('BAD_AMOUNT', `第 ${i + 1} 張收據的品項單價要大於 0`);
+      const c = it.unit_cost !== undefined ? it.unit_cost : it.unit_cost_jpy;
+      if (c !== undefined && c !== null && c !== '' && !(Number(c) > 0)) throw err('BAD_AMOUNT', `第 ${i + 1} 張收據的品項單價要大於 0`);
     }
+  }
+  const amounts = list.map((r, i) => receiptAmount(r, i));
+  const has025 = await schema.hasColumn('helper_receipts', 'currency');
+  if (!has025 && amounts.some((a) => a.currency === 'TWD')) {
+    throw Object.assign(new Error('台幣收據還沒開通（資料庫要先執行 025），請先用日幣填'), { code: 'NOT_READY', status: 503 });
   }
   // 記成本的品項：只能是自己認領的（店主不限）。
   const procIds = [...new Set(list.flatMap((r) => (Array.isArray(r.items) ? r.items : []).map((it) => String(it.proc_id))))];
@@ -253,30 +298,40 @@ post('/api/v1/helper/claims/create', async ({ actor, body }) => {
     }
   }
 
-  const totalJpy = money.round2(list.reduce((s, r) => s + Number(r.amount_jpy), 0));
+  const totalJpy = money.round2(amounts.filter((a) => a.currency === 'JPY').reduce((s, a) => s + a.amount, 0));
+  const totalTwdCash = money.round2(amounts.filter((a) => a.currency === 'TWD').reduce((s, a) => s + a.amount, 0));
   const fx = await money.currentFxRate();
-  const totalTwd = Math.round(totalJpy * fx);
+  const totalTwd = Math.round(totalJpy * fx + totalTwdCash);
   const batch = await db.setting('current_batch');
   const claimId = uid('CLM');
   await db.tx(async () => {
     await db.run(
-      `INSERT INTO helper_claims (claim_id, line_user_id, batch, total_jpy, fx_rate, total_twd, note, status, created_at)
-       VALUES (?,?,?,?,?,?,?,'pending',?)`, claimId, actor.line_user_id, batch || null, totalJpy, fx, totalTwd, text(body.note, 200), now());
+      `INSERT INTO helper_claims (claim_id, line_user_id, batch, total_jpy, fx_rate, total_twd, note, status, created_at${has025 ? ', total_twd_cash' : ''})
+       VALUES (?,?,?,?,?,?,?,'pending',?${has025 ? ',?' : ''})`, claimId, actor.line_user_id, batch || null, totalJpy, fx, totalTwd, text(body.note, 200), now(),
+      ...(has025 ? [totalTwdCash] : []));
     for (const [i, r] of list.entries()) {
       const items = Array.isArray(r.items) ? r.items : [];
+      const { currency, amount } = amounts[i];
+      // 有填單價的品項，店主核准時才記成本（跟「拍收據記帳」同一套）；沒填的只當作這張收據包含哪些東西。
+      // 成本表（expenses）是用日幣算的：台幣收據的單價照現在的匯率換成日幣記，原本的台幣單價也留著。
+      const costItems = items.map((it) => ({ it, c: it.unit_cost !== undefined ? it.unit_cost : it.unit_cost_jpy }))
+        .filter(({ c }) => c !== undefined && c !== null && c !== '')
+        .map(({ it, c }) => (currency === 'TWD'
+          ? { proc_id: String(it.proc_id), unit_cost_twd: Number(c), unit_cost_jpy: money.round2(Number(c) / fx), qty: it.qty ? Number(it.qty) : null }
+          : { proc_id: String(it.proc_id), unit_cost_jpy: Number(c), qty: it.qty ? Number(it.qty) : null }));
       const res = await db.run(
         `UPDATE helper_receipts SET claim_id = ?, seq = ?, amount_jpy = ?, proc_ids = ?, items = ?::jsonb, note = ?
+                ${has025 ? ', currency = ?, amount_twd = ?' : ''}
           WHERE receipt_id = ? AND line_user_id = ? AND claim_id IS NULL`,
-        claimId, i + 1, Number(r.amount_jpy), items.map((it) => String(it.proc_id)),
-        // 有填單價的品項，店主核准時才記成本（跟「拍收據記帳」同一套）；沒填的只當作這張收據包含哪些東西。
-        JSON.stringify(items.filter((it) => it.unit_cost_jpy !== undefined && it.unit_cost_jpy !== null && it.unit_cost_jpy !== '')
-          .map((it) => ({ proc_id: String(it.proc_id), unit_cost_jpy: Number(it.unit_cost_jpy), qty: it.qty ? Number(it.qty) : null }))),
-        text(r.note, 100), String(r.receipt_id), actor.line_user_id);
+        claimId, i + 1, currency === 'JPY' ? amount : null, items.map((it) => String(it.proc_id)),
+        JSON.stringify(costItems), text(r.note, 100),
+        ...(has025 ? [currency, currency === 'TWD' ? amount : null] : []),
+        String(r.receipt_id), actor.line_user_id);
       if (!res.changes) throw err('RECEIPT_USED', `第 ${i + 1} 張收據剛剛被別的請款單用掉了`, 409);
     }
   });
   await audit.record({ actor: actor.line_user_id, action: 'helper.claim_create', target: claimId,
-    detail: { receipts: list.length, total_jpy: totalJpy, total_twd: totalTwd, fx }, result: 'ok' });
+    detail: { receipts: list.length, total_jpy: totalJpy, total_twd_cash: totalTwdCash, total_twd: totalTwd, fx }, result: 'ok' });
   return ok(await claimShape(await db.one('SELECT * FROM helper_claims WHERE claim_id = ?', claimId)));
 });
 

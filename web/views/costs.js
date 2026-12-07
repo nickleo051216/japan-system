@@ -58,7 +58,8 @@ export async function render(root, ctx) {
       h('td', {}, h('span', { class: 'tag ' + (r.status === 'paid' ? 'green' : 'amber') }, r.status_zh)),
       h('td', { class: 'small' }, r.payee || '—'),
       h('td', { class: 'tiny muted' }, r.source === 'helper_claim'
-        ? h('a', { href: '#/helper?tab=' + encodeURIComponent('請款審核') }, `小幫手請款 ${r.source_id}`) : '手動記帳'),
+        ? h('a', { href: '#/helper?tab=' + encodeURIComponent('請款審核') }, /#TWD$/.test(r.source_id || '') ? '小幫手請款（台幣收據）' : '小幫手請款',
+          h('span', { class: 'mono claim-id' }, ` #${String(r.source_id || '').replace(/#TWD$/, '').slice(-6)}`)) : '手動記帳'),
       h('td', {}, r.editable ? h('div', { class: 'row', style: 'gap:6px' },
         h('button', { class: 'btn sm', type: 'button', onClick: () => editDialog(r, ctx) }, '編輯'),
         h('button', { class: 'btn sm ghost', type: 'button', onClick: async () => {

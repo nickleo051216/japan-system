@@ -454,3 +454,10 @@ details.listing[open] > summary h2::before { content: '▾ '; }
 .live-stamp { align-self: center; white-space: nowrap; }
 /* 手機：頁首的標題吃滿一行，「更新於／↻ 更新／匯出備份」換到下一行 */
 @media (max-width: 600px) { .ph-text { flex-basis: 100%; } }
+
+/* 2026-12-07 小幫手請款：收據幣別切換、請款單代號縮小 */
+.cur-switch { flex: none; flex-wrap: nowrap; }
+.cur-switch .chip { white-space: nowrap; }
+.claim-id { font-size: 10px; opacity: .6; }
+.rcp-fig { margin: 0; display: grid; gap: 2px; justify-items: center; }
+.rcp-fig figcaption { font-size: 11px; color: var(--ink-soft); white-space: nowrap; }
