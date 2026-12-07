@@ -2426,6 +2426,55 @@ const login = async (id) =>
     }
 
     {
+    section('2026-12-07 小幫手請款：收據可以選台幣、標題用日期（025）');
+    const H = (m, u, o) => api(m, u, { token: helper, ...o });
+    const jpg = 'data:image/jpeg;base64,' + Buffer.from('fake-receipt-1207').toString('base64');
+    const ra = (await H('POST', '/api/v1/helper/receipts/upload', { body: { data: jpg } })).json.data;
+    const rb = (await H('POST', '/api/v1/helper/receipts/upload', { body: { data: jpg } })).json.data;
+    const rc = (await H('POST', '/api/v1/helper/receipts/upload', { body: { data: jpg } })).json.data;
+    const fx = Number((await api('GET', '/api/v1/settings/fx', { token: helper })).json.data.fx_jpy_twd);
+    check('幣別只能是日幣或台幣 → BAD_CURRENCY', (await H('POST', '/api/v1/helper/claims/create', { body: { receipts: [{ receipt_id: ra.receipt_id, currency: 'KRW', amount: 100 }] } })).json.error?.code === 'BAD_CURRENCY');
+    check('台幣收據沒填金額 → BAD_AMOUNT（訊息寫台幣）', /台幣金額/.test((await H('POST', '/api/v1/helper/claims/create', { body: { receipts: [{ receipt_id: ra.receipt_id, currency: 'TWD' }] } })).json.error?.message || ''));
+    const cr = await H('POST', '/api/v1/helper/claims/create', { body: { note: '12/05 大阪＋台灣寄貨', receipts: [
+      { receipt_id: ra.receipt_id, currency: 'JPY', amount_jpy: 5000 },
+      { receipt_id: rb.receipt_id, amount_jpy: 2500 },                       // 舊畫面：沒帶 currency 就是日幣
+      { receipt_id: rc.receipt_id, currency: 'TWD', amount_twd: 350 },
+    ] } });
+    const c = cr.json.data;
+    const expectTwd = Math.round(7500 * fx + 350);
+    check('一張請款單混日幣和台幣：日幣合計 7,500、台幣 350、總計＝日幣×匯率＋台幣', cr.status === 200 && c.total_jpy === 7500 && c.total_twd_cash === 350
+      && c.total_twd === expectTwd, [cr.json.error, c && [c.total_jpy, c.total_twd_cash, c.total_twd, expectTwd]]);
+    check('合計文字分開寫：「¥7,500 + NT$350 ≈ NT$…」', c.total_text === `¥7,500 + NT$350 ≈ NT$${expectTwd.toLocaleString('en-US')}`, c.total_text);
+    check('每張收據帶幣別和金額', c.receipts[0].currency === 'JPY' && c.receipts[0].amount_jpy === 5000 && c.receipts[1].currency === 'JPY'
+      && c.receipts[2].currency === 'TWD' && c.receipts[2].amount_twd === 350 && c.receipts[2].amount_jpy === null, c.receipts.map((r) => [r.currency, r.amount_jpy, r.amount_twd]));
+    check('標題用日期（「MM/DD 請款・3 張收據」），不是 CLM_ 代號；副標有時段；代號只留 6 碼', /^\d\d\/\d\d 請款・3 張收據$/.test(c.title) && !/CLM/.test(c.title)
+      && /^\d\d\/\d\d (凌晨|早上|中午|下午|晚上) \d\d:\d\d 送出$/.test(c.subtitle) && c.short_id === c.claim_id.slice(-6), [c.title, c.subtitle, c.short_id]);
+    const adm = (await api('GET', '/api/v1/helper-claims/admin-list?status=pending', { token: owner })).json.data.find((x) => x.claim_id === c.claim_id);
+    check('審核頁一樣有日期標題和分幣別的合計', adm && adm.title === c.title && adm.total_text === c.total_text && adm.nickname, adm && [adm.title, adm.total_text]);
+    await api('POST', '/api/v1/helper-claims/decide', { token: owner, body: { claim_id: c.claim_id, action: 'approve' } });
+    const costs = (await api('GET', '/api/v1/costs/list?from=2000-01-01&to=2100-12-31', { token: owner })).json.data;
+    const jRow = costs.items.find((r) => r.source_id === c.claim_id);
+    const tRow = costs.items.find((r) => r.source_id === c.claim_id + '#TWD');
+    check('核准後成本表分兩筆：日幣 7,500、台幣 350（分幣別加總對得上）', jRow && jRow.currency === 'JPY' && jRow.amount === 7500 && jRow.status === 'unpaid'
+      && tRow && tRow.currency === 'TWD' && tRow.amount === 350 && tRow.status === 'unpaid', [jRow, tRow]);
+    await api('POST', '/api/v1/helper-claims/decide', { token: owner, body: { claim_id: c.claim_id, action: 'paid' } });
+    const costs2 = (await api('GET', '/api/v1/costs/list?from=2000-01-01&to=2100-12-31', { token: owner })).json.data;
+    check('付款後兩筆都變已付，不會多出來', costs2.items.filter((r) => [c.claim_id, c.claim_id + '#TWD'].includes(r.source_id)).length === 2
+      && costs2.items.filter((r) => [c.claim_id, c.claim_id + '#TWD'].includes(r.source_id)).every((r) => r.status === 'paid'));
+    // 只有台幣收據的請款單：成本表只有台幣那筆，退回就整張拿掉
+    const rd = (await H('POST', '/api/v1/helper/receipts/upload', { body: { data: jpg } })).json.data;
+    const c2 = (await H('POST', '/api/v1/helper/claims/create', { body: { receipts: [{ receipt_id: rd.receipt_id, currency: 'TWD', amount_twd: 120 }] } })).json.data;
+    check('只有台幣收據：合計只寫台幣，日幣 0', c2.total_jpy === 0 && c2.total_twd === 120 && c2.total_text === 'NT$120', [c2.total_jpy, c2.total_twd, c2.total_text]);
+    await api('POST', '/api/v1/helper-claims/decide', { token: owner, body: { claim_id: c2.claim_id, action: 'approve' } });
+    const costs3 = (await api('GET', '/api/v1/costs/list?from=2000-01-01&to=2100-12-31', { token: owner })).json.data;
+    check('只有台幣的請款單 → 成本表只有一筆台幣（沒有 ¥0 的空白一筆）', !costs3.items.some((r) => r.source_id === c2.claim_id)
+      && costs3.items.some((r) => r.source_id === c2.claim_id + '#TWD' && r.amount === 120));
+    await api('POST', '/api/v1/helper-claims/decide', { token: owner, body: { claim_id: c2.claim_id, action: 'paid' } });
+    const mine = (await H('GET', '/api/v1/helper/claims')).json.data;
+    check('我的請款清單也是日期標題', mine.length > 0 && mine.every((x) => /請款・\d+ 張收據$/.test(x.title)), mine.map((x) => x.title).slice(0, 3));
+    }
+
+    {
     section('v1.8 ③ 營運成本表：只有店主看得到、三種幣別分開加總（022）');
     check('小幫手看不到成本表 → 403', (await api('GET', '/api/v1/costs/list', { token: helper })).status === 403);
     check('包貨的人看不到成本表 → 403', (await api('GET', '/api/v1/costs/list', { token: packer })).status === 403);

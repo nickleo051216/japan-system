@@ -447,6 +447,16 @@ BASE=https://<部署網址>/api/v1 node scripts/buyer-contract.test.js
 
 ---
 
+## 4.5 v2.1 後台變更（2026-12-07，周小姐手機回饋；025）
+
+**前台不用改**，買家端點和形狀都沒變。只動後台的小幫手請款：
+
+| # | 變更 | 後台端點 |
+|---|---|---|
+| 1 | 每張收據可以選幣別：`receipts[].currency` = `JPY`（預設，沿用 `amount_jpy`）或 `TWD`（`amount_twd`）。請款單 `total_jpy` 只算日幣收據；多 `total_twd_cash`（台幣收據合計）；`total_twd` = 日幣×匯率＋台幣；`total_text` 例「¥7,500 + NT$350 ≈ NT$1,963」。收據多 `currency`、`amount_twd`。台幣收據的品項單價用 `unit_cost`（台幣），記成本時照當下匯率換成日幣，原本的台幣單價也留著 | `POST /helper/claims/create`、`GET /helper/claims`、`GET /helper-claims/admin-list` |
+| 2 | 請款單多 `title`（「12/05 請款・3 張收據」）、`subtitle`（「12/05 晚上 08:33 送出」）、`short_id`（代號末 6 碼）。畫面不再顯示 `CLM_…` | 同上 |
+| 3 | 營運成本表：請款單有台幣收據時，台幣另外一筆（`source_id` = 「請款單號#TWD」，`currency` = `TWD`），跟日幣那筆分開加總 | `GET /costs/list` |
+
 ## 4.6 v2.0 變更（2026-12-04，前後台資料同步全面檢查；024）
 
 | # | 變更 | 端點 | 前台要做 |

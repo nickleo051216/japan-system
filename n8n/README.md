@@ -10,6 +10,11 @@
 
 兩條都用 `npm run test:n8n` 在本機逐節點跑過：真的後端＋真的資料庫，LINE 和 OpenRouter 用假的伺服器代替。
 
+**2026-12-07：n8n 搬到新主機 `n8n.znstudio216.com`（Linode）**。總指揮用 n8n API 把兩條流程都更新成 repo 最新版，憑證沿用（HEEEHABABY 機器金鑰、OpenRouter）：
+- 「HEEEHABABY｜拍照辨識（OpenRouter OCR）」：新主機上原本是 10/28 的舊版，而且沒開。舊版沒帶 `include_listings: true`，所以多張照片上架、掃標籤拍商品的照片一直停在「辨識中」（`listing_drafts.ocr_attempts = 0`）。已換成 `ocr-worker.json` 並啟用；12/3 卡住的 3 張已經辨識完成。
+- 「通知收集器」：「組訊息」節點是舊版，少了 11/25 的 `payload.text`／`path` 修改。已同步成 `notify-collector.json`，保持啟用。
+- 以後換主機或匯入流程時，記得用這個資料夾的 JSON，並確認兩條都是**啟用**狀態。後台首頁的「AI 拍照辨識」燈號（店主看得到）可以看最近有沒有在辨識。
+
 **2026-11-26 更新（已在 11/26 用 n8n API 更新線上並啟用，憑證沿用）**：`ocr-worker.json` 改 3 個節點，讓拍照辨識不會默默失敗：
 - 「解析結果」：OpenRouter 失敗、拒絕、回的不是 JSON 時，也回寫 `{ failed: true, reason }`。後端會記下原因（後台首頁「AI 拍照辨識」燈號）並馬上放回佇列。
 - 「組請求」：重試時換模型（第 3 次起輪流用「設定」的 `fallback_models`）；提示詞要求看不清楚也要給最可能的品名。
