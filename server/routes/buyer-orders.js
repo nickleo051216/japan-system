@@ -53,6 +53,8 @@ function invoiceText(inv, me) {
   if (type !== 'carrier') throw err('BAD_INVOICE', '發票類型不正確');
   // 2026-12-07（B3）：手機條碼一定要有、格式要對。沒帶就用會員資料存的載具；兩邊都沒有 → INVOICE_INCOMPLETE
   const carrier = String((inv && inv.carrier) || (me && me.carrier) || '').trim().toUpperCase();
+  // 會員資料存的是自然人憑證（/me/update 兩種都收）→ 照自然人憑證開
+  if (!(inv && inv.carrier) && checkoutPrefs.CITIZEN_RE.test(carrier)) return `自然人憑證 ${carrier}`;
   if (!checkoutPrefs.CARRIER_RE.test(carrier)) throw incomplete(checkoutPrefs.CARRIER_MSG, 'carrier');
   return `手機載具 ${carrier}`;
 }

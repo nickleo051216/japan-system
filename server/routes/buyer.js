@@ -24,6 +24,7 @@ const drops = require('../lib/drops');
 const { currentBatch } = require('../lib/batch');
 const schema = require('../lib/schema');
 const liff = require('../lib/liff');
+const checkoutPrefs = require('../lib/checkout-prefs');
 const { get, post, ok } = require('../lib/http');
 const { now, uid } = require('../lib/ids');
 
@@ -178,10 +179,18 @@ bpost('/api/v1/me/update', async ({ me, body }) => {
     }
   }
   if (body.phone) {
-    if (!/^09\d{2}-?\d{3}-?\d{3}$/.test(String(body.phone))) throw err('BAD_PHONE', '手機格式不正確');
+    // 2026-12-07：09 開頭 10 碼；「-」和空白先拿掉，存純數字
+    const digits = String(body.phone).replace(/[\s-]/g, '');
+    if (!/^09\d{8}$/.test(digits)) throw err('BAD_PHONE', '手機格式不正確（09 開頭 10 碼）');
+    body.phone = digits;
   }
   if (body.carrier) {
-    if (!/^\/[0-9A-Z.+-]{7}$/.test(String(body.carrier))) throw err('BAD_CARRIER', '載具格式不正確');
+    // 2026-12-07：手機條碼（/ABC1234）或自然人憑證（AB12345678901234）都收。格式錯照舊回 BAD_CARRIER（見交接檔）
+    const c = String(body.carrier).trim().toUpperCase();
+    if (!checkoutPrefs.CARRIER_RE.test(c) && !checkoutPrefs.CITIZEN_RE.test(c)) {
+      throw err('BAD_CARRIER', '載具格式不正確：手機條碼是「/」加 7 碼，自然人憑證是 2 碼英文加 14 碼數字');
+    }
+    body.carrier = c;
   }
   if (body.recipient_name !== undefined && body.recipient_name !== null && String(body.recipient_name).trim().length > 30) {
     throw err('BAD_RECIPIENT', '收件人姓名最多 30 個字');

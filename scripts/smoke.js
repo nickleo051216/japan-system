@@ -2900,6 +2900,36 @@ const login = async (id) =>
     const cartNow = (await api('GET', '/api/v1/cart/list', { token: buyer2 })).json.data.filter((c) => c.name === 'B4 掃標籤 防重複');
     check('掃標籤登記：同一張標籤 10 秒內重掃 → 回第一次的結果（duplicate: true），客人購物車只多一筆', g1.status === 200 && g2.json.data.duplicate === true
       && g2.json.data.ref === g1.json.data.ref && cartNow.length === 1, [g1.json, g2.json, cartNow.length]);
+
+    // 前台用固定的 key（"checkout"、"plus:<wish_id>"）：一定要依會員、依端點區分，而且 24 小時後失效
+    const sqlq = async (q, args = []) => {
+      const { Client } = require('pg');
+      const c = new Client({ connectionString: databaseUrl }); await c.connect();
+      try { return (await c.query(q, args)).rows; } finally { await c.end(); }
+    };
+    const t1 = (await api('POST', '/api/v1/cart/add-text', { token: buyer, idem: 'checkout', body: { name: 'B4 固定 key A', qty: 1 } })).json.data;
+    const t2 = (await api('POST', '/api/v1/cart/add-text', { token: buyer2, idem: 'checkout', body: { name: 'B4 固定 key B', qty: 1 } })).json.data;
+    check('A 客人的 "checkout" 不會回放成 B 客人的結果（key 依會員區分）', t1.cart_id !== t2.cart_id && t2.name === 'B4 固定 key B', [t1, t2]);
+    const t3 = await api('POST', '/api/v1/wishes/plus', { token: buyer, idem: 'checkout', body: { wish_id: 'W-SEED-001' } });
+    check('同一位客人、同一把 key 打不同端點 → 不會拿到別的端點的結果（key 依端點區分）', t3.status === 200 && !('cart_id' in (t3.json.data || {})), t3.json);
+    await sqlq("UPDATE idempotency SET created_at = now() - interval '25 hours' WHERE key LIKE $1", ['%:/api/v1/cart/add-text:checkout']);
+    const t4 = (await api('POST', '/api/v1/cart/add-text', { token: buyer, idem: 'checkout', body: { name: 'B4 固定 key 隔天', qty: 1 } })).json.data;
+    check('同一把 key 超過 24 小時 → 舊結果過期，照常重新執行', t4.cart_id !== t1.cart_id && t4.name === 'B4 固定 key 隔天', [t1.cart_id, t4.cart_id]);
+    }
+
+    {
+    section('2026-12-07 前端 liff#26 配合：手機存純數字、載具收自然人憑證、門市代號可以是空字串');
+    const N = (m, u, o) => api(m, u, { token: 'mock-idtoken:U_liff26001:f.Liff26.x', ...o });
+    const u1 = await N('POST', '/api/v1/me/update', { body: { phone: '0912-345-678', cvs_store_id: '', cvs_brand: '全家', cvs_store_name: '板橋民族店' } });
+    check('手機帶「-」也收，存成純數字 10 碼；cvs_store_id 空字串不是錯誤（存成 null）', u1.status === 200 && u1.json.data.phone === '0912345678' && u1.json.data.cvs_store_id === null, u1.json);
+    check('手機不是 09 開頭 10 碼 → BAD_PHONE', (await N('POST', '/api/v1/me/update', { body: { phone: '091234567' } })).json.error?.code === 'BAD_PHONE');
+    const u2 = await N('POST', '/api/v1/me/update', { body: { carrier: 'ab12345678901234' } });
+    check('/me/update 載具收自然人憑證（轉大寫存）', u2.status === 200 && u2.json.data.carrier === 'AB12345678901234', u2.json);
+    check('/me/update 載具兩種格式都不是 → 照舊 BAD_CARRIER', (await N('POST', '/api/v1/me/update', { body: { carrier: 'AB12' } })).json.error?.code === 'BAD_CARRIER');
+    const cid = (await N('POST', '/api/v1/cart/add-text', { body: { name: 'liff26 自然人憑證結帳', qty: 1 } })).json.data.cart_id;
+    await N('POST', '/api/v1/cart/confirm', { body: { cart_ids: [cid] } });
+    const co = await N('POST', '/api/v1/orders/checkout', { body: { cart_ids: [cid], pickup: { type: 'cvs' }, invoice: { type: 'carrier' } } });
+    check('會員資料存的是自然人憑證、結帳選 carrier 沒帶載具 → 發票照自然人憑證開', co.status === 200 && co.json.data.invoice === '自然人憑證 AB12345678901234', co.json);
     }
 
     // 「還沒開團」只會發生在全新的資料庫（示範資料一定有團），所以另開一個空的資料庫測。

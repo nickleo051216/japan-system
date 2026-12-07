@@ -132,20 +132,20 @@ async function handleApi(req, res) {
     // Idempotency-Key 就能在完全不驗身分的情況下領走別人的回應。
     const actorId = actor ? actor.line_user_id : null;
     const idem = req.method === 'POST' && hit.route.idempotent && idemKey;
-    const flightKey = idem ? `${actorId || '-'}\u0000${idemKey}` : null;
+    const flightKey = idem ? `${actorId || '-'}\u0000${pathname}\u0000${idemKey}` : null;
     // 2026-12-07（B4）：手機連點兩下，兩個請求幾乎同時到。第一個還沒寫進快取前，
     // 第二個查不到就會再做一次。同一個人、同一把 key 的請求排隊：等前一個做完再查快取。
     // 「等完 → 佔位」中間不能有 await，否則兩個請求會同時通過檢查。
     if (idem) while (inFlight.has(flightKey)) await inFlight.get(flightKey).catch(() => {});
     const run = (async () => {
       if (idem) {
-        const cached = await httpLib.idempotencyLookup(idemKey, actorId);
+        const cached = await httpLib.idempotencyLookup(idemKey, actorId, pathname);
         if (cached) return cached;
       }
       const body = req.method === 'POST' ? await httpLib.readJson(req) : {};
       const query = Object.fromEntries(url.searchParams);
       const payload = await hit.route.handler({ actor, body, query, params: hit.params, req });
-      if (idem) await httpLib.idempotencyStore(idemKey, payload, actorId);
+      if (idem) await httpLib.idempotencyStore(idemKey, payload, actorId, pathname);
       return payload;
     })();
     if (idem) inFlight.set(flightKey, run);
