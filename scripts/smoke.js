@@ -2868,9 +2868,11 @@ const login = async (id) =>
     section('2026-12-07 上線前必修 B4：重複送出（Idempotency-Key、連點、掃標籤 10 秒內重掃）');
     const BB = (m, u, key, body) => api(m, u, { token: buyer, idem: key, body });
     const w1 = (await BB('POST', '/api/v1/wishes/create', 'b4-wish-create', { src: 'text', item_name: 'B4 許願 重複送出測試', quantity: 1 })).json.data;
-    const p1 = await BB('POST', '/api/v1/wishes/plus', 'b4-plus-1', { wish_id: 'W-SEED-001' });
-    const p2 = await BB('POST', '/api/v1/wishes/plus', 'b4-plus-1', { wish_id: 'W-SEED-001' });
-    check('/wishes/plus 同一把 key 送兩次 → 回同一個結果', JSON.stringify(p1.json) === JSON.stringify(p2.json), [p1.json, p2.json]);
+    const wallWish = (await B('GET', '/api/v1/wishes/board')).json.data.find((x) => !x.mine && !x.voted);
+    const p1 = await BB('POST', '/api/v1/wishes/plus', 'b4-plus-1', { wish_id: wallWish.wish_id });
+    const p2 = await BB('POST', '/api/v1/wishes/plus', 'b4-plus-1', { wish_id: wallWish.wish_id });
+    check('/wishes/plus 同一把 key 送兩次 → 回同一個結果（票數只加一次）', p1.status === 200 && p1.json.ok && JSON.stringify(p1.json) === JSON.stringify(p2.json)
+      && (await B('GET', '/api/v1/wishes/board')).json.data.find((x) => x.wish_id === wallWish.wish_id).votes === p1.json.data.votes, [p1.json, p2.json]);
     const img = { file_name: 'ocr_temp_b4dupimg_202612071300001.jpg', data: 'x' };
     const [i1, i2] = await Promise.all([BB('POST', '/api/v1/cart/add-image', 'b4-img-1', img), BB('POST', '/api/v1/cart/add-image', 'b4-img-1', img)]);
     check('/cart/add-image 同一把 key「同時」送兩次（手機連點）→ 只建一筆', i1.json.data.cart_id === i2.json.data.cart_id
@@ -2910,8 +2912,8 @@ const login = async (id) =>
     const t1 = (await api('POST', '/api/v1/cart/add-text', { token: buyer, idem: 'checkout', body: { name: 'B4 固定 key A', qty: 1 } })).json.data;
     const t2 = (await api('POST', '/api/v1/cart/add-text', { token: buyer2, idem: 'checkout', body: { name: 'B4 固定 key B', qty: 1 } })).json.data;
     check('A 客人的 "checkout" 不會回放成 B 客人的結果（key 依會員區分）', t1.cart_id !== t2.cart_id && t2.name === 'B4 固定 key B', [t1, t2]);
-    const t3 = await api('POST', '/api/v1/wishes/plus', { token: buyer, idem: 'checkout', body: { wish_id: 'W-SEED-001' } });
-    check('同一位客人、同一把 key 打不同端點 → 不會拿到別的端點的結果（key 依端點區分）', t3.status === 200 && !('cart_id' in (t3.json.data || {})), t3.json);
+    const t3 = await api('POST', '/api/v1/wishes/plus', { token: buyer, idem: 'checkout', body: { wish_id: wallWish.wish_id, on: false } });
+    check('同一位客人、同一把 key 打不同端點 → 不會拿到別的端點的結果（key 依端點區分）', t3.status === 200 && t3.json.data.wish_id === wallWish.wish_id && !('cart_id' in t3.json.data), t3.json);
     await sqlq("UPDATE idempotency SET created_at = now() - interval '25 hours' WHERE key LIKE $1", ['%:/api/v1/cart/add-text:checkout']);
     const t4 = (await api('POST', '/api/v1/cart/add-text', { token: buyer, idem: 'checkout', body: { name: 'B4 固定 key 隔天', qty: 1 } })).json.data;
     check('同一把 key 超過 24 小時 → 舊結果過期，照常重新執行', t4.cart_id !== t1.cart_id && t4.name === 'B4 固定 key 隔天', [t1.cart_id, t4.cart_id]);

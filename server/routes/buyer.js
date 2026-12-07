@@ -206,6 +206,10 @@ bpost('/api/v1/me/update', async ({ me, body }) => {
         ...fields.map((f) => (body[f] === '' ? null : body[f])), me.line_user_id);
     } catch (e) {
       if (liff.isNicknameTaken(e)) throw err('NICKNAME_TAKEN', '這個暱稱已經有人用了，請換一個', 409);
+      // 026 還沒跑：members.carrier 的 check 只收手機條碼
+      if (e.code === '23514' && /carrier/.test(`${e.constraint || ''} ${e.message || ''}`)) {
+        throw err('NOT_READY', '自然人憑證還沒開通（資料庫還沒更新），請先用手機條碼', 503);
+      }
       throw e;
     }
   }
