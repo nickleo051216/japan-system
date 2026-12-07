@@ -9,6 +9,7 @@ const { uid, now } = require('../lib/ids');
 const sig = require('../lib/signature');
 const notify = require('../lib/notify');
 const { itemsOf, procurementCoverage, notificationText, shipmentPayload } = require('./orders');
+const procKey = require('../lib/proc-key');
 
 const err = (code, message, status = 400) => Object.assign(new Error(message), { code, status });
 
@@ -157,7 +158,7 @@ async function labelAudit(rows) {
   if (list.length) {
     const lookups = [
       ["SELECT line_user_id AS id, nickname || '（' || member_no || '）' AS label FROM members WHERE line_user_id = ANY(?::text[])"],
-      ["SELECT p.proc_id AS id, coalesce(pr.name_zh, p.sku) AS label FROM procurements p LEFT JOIN products pr ON pr.sku = p.sku WHERE p.proc_id = ANY(?::text[])"],
+      [`SELECT p.proc_id AS id, coalesce(pr.name_zh, ${(await procKey.hasItemKey()) ? 'p.name, ' : ''}p.sku) AS label FROM procurements p LEFT JOIN products pr ON pr.sku = p.sku WHERE p.proc_id = ANY(?::text[])`],
       ['SELECT wish_id AS id, item_name AS label FROM wishlist WHERE wish_id = ANY(?::text[])'],
       ['SELECT send_id AS id, name AS label FROM broadcast WHERE send_id = ANY(?::text[])'],
       ["SELECT batch AS id, coalesce(name, batch) AS label FROM batches WHERE batch = ANY(?::text[])"],

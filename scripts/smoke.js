@@ -401,6 +401,8 @@ const login = async (id) =>
     const upd = (await B('POST', '/api/v1/me/update',
       { body: { nickname: '小周', cvs_brand: '全家', cvs_store_name: '板橋溪城店', carrier: '/AB12+3C' } })).json.data;
     check('更新暱稱與取貨門市', upd.nickname === '小周' && upd.cvs_store_name === '板橋溪城店');
+    // 2026-12-07（B3）：結帳要有門市名稱、手機條碼。第二位測試客人也先把資料填好（跟真的客人一樣）
+    await api('POST', '/api/v1/me/update', { token: buyer2, body: { cvs_brand: '7-11', cvs_store_name: '板橋民生門市', carrier: '/CD34+5E' } });
 
     const home = (await B('GET', '/api/v1/home/summary')).json.data;
     check('首頁一次取回 shop/batch/價目表/喊單/待辦',
@@ -1416,10 +1418,11 @@ const login = async (id) =>
     const badShape = await B('POST', '/api/v1/ship-requests/create', { body: { kind: 'merge', order_ids: [pa.order_id, pb.order_id], pickup: 'home' } });
     check('pickup 不是物件 → 400 BAD_PICKUP', badShape.status === 400 && badShape.json.error.code === 'BAD_PICKUP', badShape.json);
     const noAddr = await B('POST', '/api/v1/ship-requests/create', { body: { kind: 'merge', order_ids: [pa.order_id, pb.order_id], pickup: { type: 'home' } } });
-    check('宅配沒填地址、會員資料也沒有 → 400 PICKUP_INCOMPLETE', noAddr.status === 400 && noAddr.json.error.code === 'PICKUP_INCOMPLETE', noAddr.json);
+    check('宅配沒填地址、會員資料也沒有 → 400 PICKUP_INCOMPLETE（details.missing 列出 addr）', noAddr.status === 400 && noAddr.json.error.code === 'PICKUP_INCOMPLETE'
+      && noAddr.json.error.details && noAddr.json.error.details.missing.includes('addr'), noAddr.json);
 
     const ADDR = '新北市板橋區文化路一段 100 號 5 樓';
-    const hr = await B('POST', '/api/v1/ship-requests/create', { body: { kind: 'merge', order_ids: [pa.order_id, pb.order_id], pickup: { type: 'home', addr: ADDR } } });
+    const hr = await B('POST', '/api/v1/ship-requests/create', { body: { kind: 'merge', order_ids: [pa.order_id, pb.order_id], pickup: { type: 'home', addr: ADDR, recipient: '周小姐', phone: '0912-345-678' } } });
     const hd = hr.json.data;
     check('申請併單改宅配：回傳 pickup（type、addr、from_default:false）和一行字的 pickup_text', hr.status === 200
       && hd.pickup && hd.pickup.type === 'home' && hd.pickup.addr === ADDR && hd.pickup.from_default === false
@@ -1472,7 +1475,7 @@ const login = async (id) =>
 
     // 正式庫還沒跑 021：寄送方式寫進備註，申請本身照常成立
     await sql('ALTER TABLE ship_requests DROP COLUMN pickup');
-    const old = await B('POST', '/api/v1/ship-requests/create', { body: { kind: 'merge', order_ids: [pe.order_id, pf.order_id], pickup: { type: 'home', addr: ADDR }, note: '謝謝' } });
+    const old = await B('POST', '/api/v1/ship-requests/create', { body: { kind: 'merge', order_ids: [pe.order_id, pf.order_id], pickup: { type: 'home', addr: ADDR, recipient: '周小姐', phone: '0912345678' }, note: '謝謝' } });
     await sql('ALTER TABLE ship_requests ADD COLUMN IF NOT EXISTS pickup jsonb');
     check('還沒跑 021 → 申請照常成立，寄送方式先寫進備註（店主看得到）', old.status === 200 && /^寄送方式：宅配到府/.test(old.json.data.note)
       && old.json.data.note.endsWith('謝謝'), old.json);
@@ -1652,7 +1655,8 @@ const login = async (id) =>
     check('還沒設 → 都是 null；電子發票沒串接 integration_status = not_connected', p0.payway === null && p0.invoice === null
       && p0.integration_status === 'not_connected', p0);
     const bc = await B('POST', '/api/v1/me/checkout-prefs', { body: { invoice: { type: 'carrier', carrier: 'AB12345' } } });
-    check('載具不是 / 開頭加 7 碼 → BAD_CARRIER', bc.status === 400 && bc.json.error.code === 'BAD_CARRIER', bc.json);
+    check('2026-12-07 載具不是 / 開頭加 7 碼 → 400 INVOICE_INCOMPLETE（details.missing: carrier）', bc.status === 400 && bc.json.error.code === 'INVOICE_INCOMPLETE'
+      && bc.json.error.details.missing[0] === 'carrier', bc.json);
     const bd = await B('POST', '/api/v1/me/checkout-prefs', { body: { invoice: { type: 'donate', donate_code: '12' } } });
     check('捐贈碼不是 3～7 位數字 → BAD_DONATE_CODE', bd.status === 400 && bd.json.error.code === 'BAD_DONATE_CODE', bd.json);
     const bt = await B('POST', '/api/v1/me/checkout-prefs', { body: { invoice: { type: 'tax', tax_id: '12345678' } } });
@@ -1664,7 +1668,7 @@ const login = async (id) =>
     const t2 = (await B('POST', '/api/v1/me/checkout-prefs', { body: { invoice: { type: 'donate', donate_code: '168001' } } })).json.data;
     check('切換成捐贈 → 統編和公司都清掉', JSON.stringify(t2.invoice) === JSON.stringify({ type: 'donate', donate_code: '168001' }), t2.invoice);
     const ADDR = '台北市大安區仁愛路四段 1 號';
-    const t3 = (await B('POST', '/api/v1/me/checkout-prefs', { body: { payway: 'bank', pickup: { type: 'home', addr: ADDR }, note: '送禮請勿附價錢' } })).json.data;
+    const t3 = (await B('POST', '/api/v1/me/checkout-prefs', { body: { payway: 'bank', pickup: { type: 'home', addr: ADDR, recipient: '周小姐', phone: '0912-345-678' }, note: '送禮請勿附價錢' } })).json.data;
     check('付款方式、宅配地址、特殊備註一起存', t3.payway === 'bank' && t3.payway_zh === '匯款' && t3.pickup.type === 'home' && t3.pickup.addr === ADDR
       && /宅配到府/.test(t3.pickup.text) && t3.note === '送禮請勿附價錢', t3);
     check('宅配地址寫回會員資料（跟出貨申請、結帳同一份）', (await B('GET', '/api/v1/me/profile')).json.data.home_addr === ADDR);
@@ -2678,6 +2682,224 @@ const login = async (id) =>
     const sts = (await B('GET', '/api/v1/statements/list')).json.data.statements;
     check('對帳單多 v_bank、v_expire_at（ATM 開通前是 null）', sts.length > 0 && sts.every((x) => 'v_bank' in x && 'v_expire_at' in x), sts[0]);
     await B('POST', '/api/v1/me/update', { body: { recipient_name: '' } });
+    }
+
+    {
+    section('2026-12-07 上線前必修 B1：沒有貨號的品項（拍照／文字／喊單／許願）也上連線採買清單（026）');
+    const sql = async (q, args = []) => {
+      const { Client } = require('pg');
+      const c = new Client({ connectionString: databaseUrl }); await c.connect();
+      try { return (await c.query(q, args)).rows; } finally { await c.end(); }
+    };
+    const detailOf = async (id) => (await api('GET', `/api/v1/orders/detail?order_id=${id}`, { token: owner })).json.data;
+    const checkoutQuote = async (who, cartIds, price) => {
+      await who('POST', '/api/v1/cart/confirm', { body: { cart_ids: cartIds } });
+      const o = (await who('POST', '/api/v1/orders/checkout', { body: { cart_ids: cartIds, pickup: { type: 'cvs' }, invoice: { type: 'carrier' } } })).json.data;
+      const d = await detailOf(o.order_id);
+      await api('POST', '/api/v1/orders/quote', { token: owner, body: { order_id: o.order_id, items: d.items.map((i) => ({ item_id: i.item_id, unit_price_twd: price })) } });
+      return detailOf(o.order_id);
+    };
+    const board = async () => (await api('GET', '/api/v1/procurement/board', { token: owner })).json.data.rows;
+    const rowOf = (rows, name) => rows.find((r) => r.no_sku && r.name_zh === name);
+    const buy = (r) => api('POST', '/api/v1/procurement/result', { token: helper, body: { proc_id: r.proc_id, got_qty: r.need_qty } });
+
+    // ① 文字單
+    const tx = (await B('POST', '/api/v1/cart/add-text', { body: { name: 'B1 文字單 小熊圍兜', qty: 2, jpy_taxed: 1000 } })).json.data;
+    const oText = await checkoutQuote(B, [tx.cart_id], 380);
+    // ② 拍照單（n8n 辨識完才有品名）
+    const ph = (await B('POST', '/api/v1/cart/add-image', { body: { file_name: 'ocr_temp_b1photo0_202612071200001.jpg', data: 'x' } })).json.data;
+    await api('POST', '/api/v1/ocr/result', { headers: { 'X-Notify-Token': 'smoke-notify-secret' },
+      body: { cart_id: ph.cart_id, name: 'B1 拍照單 紗布澡巾', jpy_taxed: 649, ai_confidence: 'high' } });
+    const oPhoto = await checkoutQuote(B, [ph.cart_id], 250);
+    // ③ 喊單
+    const bc = (await api('POST', '/api/v1/broadcast/create', { token: owner, body: { name: 'B1 喊單 嬰兒指甲剪', jpy_taxed: 649, quantity: 3 } })).json.data;
+    const sh = (await B('POST', '/api/v1/broadcast/shout', { body: { send_id: bc.send_id, qty: 1 } })).json.data;
+    const shoutCart = (await B('GET', '/api/v1/cart/list')).json.data.find((c) => c.name === 'B1 喊單 嬰兒指甲剪');
+    const oShout = await checkoutQuote(B, [shoutCart.cart_id], Number(bc.price_twd));
+    // ④ 許願轉單
+    const wi = (await B('POST', '/api/v1/wishes/create', { body: { src: 'text', item_name: 'B1 許願 Combi 學習杯', quantity: 1 } })).json.data;
+    await api('POST', '/api/v1/wishes/quote', { token: helper, body: { wish_id: wi.wish_id, jpy_taxed: 1639 } });
+    const wc = (await B('POST', '/api/v1/wishes/to-cart', { body: { wish_id: wi.wish_id } })).json.data.cart_item;
+    const oWish = await checkoutQuote(B, [wc.cart_id], 600);
+    check('準備：四張沒有貨號的單都已報價', [oText, oPhoto, oShout, oWish].every((o) => o.status === '已報價' && o.items.every((i) => !i.sku)) && sh.granted === 1,
+      [oText, oPhoto, oShout, oWish].map((o) => [o.status, o.items.map((i) => i.sku)]));
+    check('報價後、還沒買 → 訂單「尚缺」列品名（不是空白「、、」）', oText.coverage.complete === false && oText.coverage.missing[0] === 'B1 文字單 小熊圍兜 ×2', oText.coverage);
+
+    let rows = await board();
+    const rText = rowOf(rows, 'B1 文字單 小熊圍兜'), rPhoto = rowOf(rows, 'B1 拍照單 紗布澡巾');
+    const rShout = rowOf(rows, 'B1 喊單 嬰兒指甲剪'), rWish = rowOf(rows, 'B1 許願 Combi 學習杯');
+    check('四種都上了連線採買清單：品名、需求數、單價、下單的客人', rText && rPhoto && rShout && rWish
+      && rText.need_qty === 2 && Number(rText.price_twd) === 380 && rText.buyers.length === 1 && rText.buyers[0].qty === 2 && rText.sku === null && rText.state === 'open',
+      [rText, rPhoto, rShout, rWish].map((r) => r && [r.name_zh, r.need_qty, r.price_twd, r.state]));
+
+    // 同品同價合併：兩位客人都文字下單「B1 同品 小熊襪」、都報 350 → 一列，需求 2
+    const s1 = (await B('POST', '/api/v1/cart/add-text', { body: { name: 'B1 同品 小熊襪', qty: 1 } })).json.data;
+    const s2 = (await api('POST', '/api/v1/cart/add-text', { token: buyer2, body: { name: '  b1 同品   小熊襪 ', qty: 1 } })).json.data;
+    const oS1 = await checkoutQuote(B, [s1.cart_id], 350);
+    const oS2 = await checkoutQuote((m, u, o) => api(m, u, { token: buyer2, ...o }), [s2.cart_id], 350);
+    rows = await board();
+    const merged = rows.filter((r) => r.no_sku && /同品\s+小熊襪/i.test(r.name_zh));
+    check('同品同價（品名大小寫、空白不同也算）→ 合併成一列，需求 2、兩位客人', merged.length === 1 && merged[0].need_qty === 2 && merged[0].buyers.length === 2,
+      merged.map((r) => [r.name_zh, r.need_qty, r.buyers]));
+
+    // 認領 → 品項變採買中；按已購買 → 品項已到貨、訂單已到貨
+    const cl = await api('POST', '/api/v1/procurement/claim', { token: helper, body: { proc_id: rText.proc_id } });
+    check('沒貨號的列也能認領 → 品項變「採買中」', cl.status === 200 && (await detailOf(oText.order_id)).items.every((i) => i.item_status === '採買中'), cl.json);
+    for (const r of [rText, rPhoto, rShout, rWish, merged[0]]) {
+      const res = await buy(r);
+      if (res.json.data?.state !== 'got') check(`已購買 ${r.name_zh}`, false, res.json);
+    }
+    const after = await Promise.all([oText, oPhoto, oShout, oWish, oS1, oS2].map((o) => detailOf(o.order_id)));
+    check('全部按「已購買」→ 品項已到貨、六張單都自動變「已到貨」', after.every((o) => o.status === '已到貨' && o.items.every((i) => i.item_status === '已到貨')),
+      after.map((o) => [o.order_id, o.status, o.items.map((i) => i.item_status)]));
+    check('「尚缺」清空、理貨檢查通過', after.every((o) => o.coverage.complete === true && o.coverage.missing.length === 0));
+    const packing = (await api('GET', '/api/v1/packing/list', { token: packer })).json.data;
+    check('理貨頁看得到這幾張（可以理貨）', [oText, oPhoto, oShout, oWish].every((o) => packing.some((p) => p.order_id === o.order_id && p.coverage.complete)));
+
+    // 缺貨：沒貨號的列回報 0 → 品項缺貨、通知店主寫品名
+    const ox = await checkoutQuote(B, [(await B('POST', '/api/v1/cart/add-text', { body: { name: 'B1 缺貨 限定色奶嘴', qty: 1 } })).json.data.cart_id], 300);
+    const rx = rowOf(await board(), 'B1 缺貨 限定色奶嘴');
+    const oos = await api('POST', '/api/v1/procurement/result', { token: helper, body: { proc_id: rx.proc_id, got_qty: 0 } });
+    check('沒貨號的列按缺貨 → 品項「缺貨」，通知店主的標題寫品名', oos.json.data.state === 'out_of_stock'
+      && (await detailOf(ox.order_id)).items[0].item_status === '缺貨'
+      && (await sql('SELECT 1 FROM notifications WHERE title = $1', ['買不到：B1 缺貨 限定色奶嘴'])).length === 1, oos.json);
+
+    // 混合：一張單裡一項有貨號（P01）、一項沒有
+    const m1 = (await B('POST', '/api/v1/cart/add-text', { body: { name: 'B1 混合 沒貨號的口水巾', qty: 1 } })).json.data;
+    const m2 = (await B('POST', '/api/v1/cart/add-text', { body: { name: 'B1 混合 抹茶 KitKat', qty: 1 } })).json.data;
+    await B('POST', '/api/v1/cart/confirm', { body: { cart_ids: [m1.cart_id, m2.cart_id] } });
+    const mo = (await B('POST', '/api/v1/orders/checkout', { body: { cart_ids: [m1.cart_id, m2.cart_id], pickup: { type: 'cvs' }, invoice: { type: 'carrier' } } })).json.data;
+    await sql("UPDATE order_items SET sku = 'P01' WHERE order_id = $1 AND name = 'B1 混合 抹茶 KitKat'", [mo.order_id]);
+    const md = await detailOf(mo.order_id);
+    await api('POST', '/api/v1/orders/quote', { token: owner, body: { order_id: mo.order_id, items: md.items.map((i) => ({ item_id: i.item_id, unit_price_twd: 320 })) } });
+    rows = await board();
+    const rNo = rowOf(rows, 'B1 混合 沒貨號的口水巾'), rP01 = rows.find((r) => r.sku === 'P01');
+    check('混合單：有貨號的照貨號那列、沒貨號的另一列', rNo && rP01 && rP01.no_sku === false && rP01.buyers.some((b) => b.nickname === '小周'), [rNo && rNo.need_qty, rP01 && rP01.need_qty]);
+    await buy(rNo);
+    const half = await detailOf(mo.order_id);
+    check('只買到沒貨號那項 → 訂單還是已報價，「尚缺」只剩有貨號那項（寫品名）', half.status === '已報價'
+      && half.coverage.missing.length === 1 && /KitKat/.test(half.coverage.missing[0]), half.coverage);
+    await buy(rP01);
+    check('兩項都買到 → 混合單已到貨', (await detailOf(mo.order_id)).status === '已到貨');
+    check('沒貨號的列記成本：品名照列、不會去動商品型錄', (await api('POST', '/api/v1/procurement/expense', { token: helper, body: { proc_id: rText.proc_id, unit_cost_jpy: 900, qty: 2 } })).json.data?.name_zh === 'B1 文字單 小熊圍兜');
+    }
+
+    {
+    section('2026-12-07 上線前必修 B2：LINE 名稱跟別人一樣的新客人也進得來');
+    const L = (id) => (m, u, o) => api(m, u, { token: `mock-idtoken:${id}:f.SameName.x`, ...o });
+    const a = await L('U_dupname01')('GET', '/api/v1/me/profile');
+    const b = await L('U_dupname02')('GET', '/api/v1/me/profile');
+    check('兩個不同的 LINE 帳號、同一個顯示名稱依序登入 → 兩個都成功（不是 500）', a.status === 200 && b.status === 200, [a.status, b.status, b.json.error]);
+    check('第二位自動加尾碼，暱稱不一樣', a.json.data.nickname === 'f.SameName.x' && b.json.data.nickname !== a.json.data.nickname
+      && b.json.data.nickname.startsWith('f.SameName.x#'), [a.json.data.nickname, b.json.data.nickname]);
+    const c = await api('GET', '/api/v1/me/profile', { token: 'mock-idtoken:U_dupname03:F.SAMENAME.X' });
+    check('只差大小寫也算撞名 → 一樣自動加尾碼', c.status === 200 && c.json.data.nickname.startsWith('F.SAMENAME.X#'), c.json);
+    const taken = await L('U_dupname02')('POST', '/api/v1/me/update', { body: { nickname: 'f.samename.x' } });
+    check('改暱稱撞到別人的 → 409 NICKNAME_TAKEN（中文訊息）', taken.status === 409 && taken.json.error.code === 'NICKNAME_TAKEN' && /有人用/.test(taken.json.error.message), taken.json);
+    const self = await L('U_dupname01')('POST', '/api/v1/me/update', { body: { nickname: 'F.SameName.X' } });
+    check('改成自己原本的名字（只差大小寫）不算撞名', self.status === 200, self.json);
+    }
+
+    {
+    section('2026-12-07 上線前必修 B3：結帳／出貨申請／結帳偏好的寄送和發票驗證');
+    const N = (m, u, o) => api(m, u, { token: 'mock-idtoken:U_b3new001:f.B3new.x', ...o });
+    const cartOf = async (name) => {
+      const id = (await N('POST', '/api/v1/cart/add-text', { body: { name, qty: 1 } })).json.data.cart_id;
+      await N('POST', '/api/v1/cart/confirm', { body: { cart_ids: [id] } });
+      return id;
+    };
+    const cid = await cartOf('B3 驗證 小襪子');
+    const co = (pickup, invoice, extra = {}) => N('POST', '/api/v1/orders/checkout', { body: { cart_ids: [cid], pickup, invoice, ...extra } });
+    let r = await co({ type: 'cvs' }, { type: 'carrier', carrier: '/AB12+3C' });
+    check('結帳選超商、會員資料沒有門市 → 400 PICKUP_INCOMPLETE（missing: store_name）', r.status === 400 && r.json.error.code === 'PICKUP_INCOMPLETE'
+      && r.json.error.details.missing[0] === 'store_name', r.json);
+    await N('POST', '/api/v1/me/update', { body: { cvs_brand: '7-11', cvs_store_id: '991182' } });
+    r = await co({ type: 'cvs' }, { type: 'carrier', carrier: '/AB12+3C' });
+    check('會員只有門市代號、沒有門市名稱 → 一樣 PICKUP_INCOMPLETE', r.status === 400 && r.json.error.code === 'PICKUP_INCOMPLETE', r.json);
+    r = await co({ type: 'home' }, { type: 'carrier', carrier: '/AB12+3C' });
+    check('結帳宅配：收件人、手機、地址都沒有 → PICKUP_INCOMPLETE，三個都列出來', r.status === 400 && r.json.error.code === 'PICKUP_INCOMPLETE'
+      && ['recipient', 'phone', 'addr'].every((k) => r.json.error.details.missing.includes(k)), r.json);
+    await N('POST', '/api/v1/me/update', { body: { home_addr: '新北市板橋區文化路一段 1 號', phone: '0912-000-111' } });
+    r = await co({ type: 'home' }, { type: 'carrier', carrier: '/AB12+3C' });
+    check('有地址、手機，沒收件人 → missing 只剩 recipient', r.status === 400 && JSON.stringify(r.json.error.details.missing) === '["recipient"]', r.json);
+    await N('POST', '/api/v1/me/update', { body: { cvs_store_name: '板橋文化門市' } });
+    r = await co({ type: 'cvs' }, { type: 'carrier', carrier: '/AB12' });
+    check('手機條碼格式不對 → 400 INVOICE_INCOMPLETE', r.status === 400 && r.json.error.code === 'INVOICE_INCOMPLETE' && r.json.error.details.missing[0] === 'carrier', r.json);
+    r = await co({ type: 'cvs' }, { type: 'carrier' });
+    check('選手機條碼但沒填、會員資料也沒有 → INVOICE_INCOMPLETE', r.status === 400 && r.json.error.code === 'INVOICE_INCOMPLETE', r.json);
+    r = await co({ type: 'cvs' }, { type: 'citizen', citizen_id: 'AB123' });
+    check('自然人憑證格式不對 → INVOICE_INCOMPLETE（missing: citizen_id）', r.status === 400 && r.json.error.code === 'INVOICE_INCOMPLETE' && r.json.error.details.missing[0] === 'citizen_id', r.json);
+    r = await co({ type: 'cvs' }, { type: 'citizen', citizen_id: 'ab12345678901234' });
+    check('自然人憑證 2 碼英文＋14 碼數字 → 結帳成功，發票寫「自然人憑證 …」', r.status === 200 && r.json.data.invoice === '自然人憑證 AB12345678901234'
+      && r.json.data.pickup === '7-11 板橋文化門市', r.json);
+
+    // 出貨申請
+    const quoted = async (name) => {
+      const id = await cartOf(name);
+      const o = (await N('POST', '/api/v1/orders/checkout', { body: { cart_ids: [id], pickup: { type: 'cvs' }, invoice: { type: 'carrier', carrier: '/AB12+3C' } } })).json.data;
+      const d = (await api('GET', `/api/v1/orders/detail?order_id=${o.order_id}`, { token: owner })).json.data;
+      await api('POST', '/api/v1/orders/quote', { token: owner, body: { order_id: o.order_id, items: d.items.map((i) => ({ item_id: i.item_id, unit_price_twd: 200 })) } });
+      return o.order_id;
+    };
+    const ids = [await quoted('B3 出貨申請 A'), await quoted('B3 出貨申請 B')];
+    const sr = (pickup) => N('POST', '/api/v1/ship-requests/create', { body: { kind: 'merge', order_ids: ids, pickup } });
+    r = await sr({ type: 'cvs', store_id: '991182' });
+    check('出貨申請：超商只帶門市代號、沒有門市名稱 → PICKUP_INCOMPLETE', r.status === 400 && r.json.error.code === 'PICKUP_INCOMPLETE', r.json);
+    r = await sr({ type: 'home', addr: '台北市大安區 1 號', recipient: '王小明', phone: '0812345678' });
+    check('出貨申請：宅配手機不是 09 開頭 10 碼 → PICKUP_INCOMPLETE（missing: phone）', r.status === 400 && JSON.stringify(r.json.error.details.missing) === '["phone"]', r.json);
+    r = await sr({ type: 'home', addr: '台北市大安區 1 號', phone: '0912345678' });
+    check('出貨申請：宅配沒有收件人 → PICKUP_INCOMPLETE（missing: recipient）', r.status === 400 && JSON.stringify(r.json.error.details.missing) === '["recipient"]', r.json);
+    r = await sr({ type: 'home', addr: '台北市大安區 1 號', recipient: '王小明', phone: '0912-345-678' });
+    check('三個都齊 → 申請成立，收件人、手機一起記下來', r.status === 200 && r.json.data.pickup.recipient === '王小明' && r.json.data.pickup.phone === '0912345678', r.json);
+    await N('POST', '/api/v1/ship-requests/cancel', { body: { request_id: r.json.data.request_id } });
+
+    // 結帳偏好
+    r = await N('POST', '/api/v1/me/checkout-prefs', { body: { invoice: { type: 'citizen', citizen_id: '1234' } } });
+    check('結帳偏好：自然人憑證格式不對 → INVOICE_INCOMPLETE', r.status === 400 && r.json.error.code === 'INVOICE_INCOMPLETE', r.json);
+    r = await N('POST', '/api/v1/me/checkout-prefs', { body: { invoice: { type: 'citizen', citizen_id: 'CD12345678901234' } } });
+    check('結帳偏好：存自然人憑證', r.status === 200 && r.json.data.invoice.type === 'citizen' && r.json.data.invoice.citizen_id === 'CD12345678901234', r.json);
+    r = await N('POST', '/api/v1/me/checkout-prefs', { body: { pickup: { type: 'cvs', store_id: '123456' } } });
+    check('結帳偏好：超商只帶門市代號 → PICKUP_INCOMPLETE', r.status === 400 && r.json.error.code === 'PICKUP_INCOMPLETE', r.json);
+    r = await N('POST', '/api/v1/me/checkout-prefs', { body: { pickup: { type: 'home', addr: '台中市西區 1 號' } } });
+    check('結帳偏好：宅配沒收件人 → PICKUP_INCOMPLETE（missing: recipient）', r.status === 400 && JSON.stringify(r.json.error.details.missing) === '["recipient"]', r.json);
+    }
+
+    {
+    section('2026-12-07 上線前必修 B4：重複送出（Idempotency-Key、連點、掃標籤 10 秒內重掃）');
+    const BB = (m, u, key, body) => api(m, u, { token: buyer, idem: key, body });
+    const w1 = (await BB('POST', '/api/v1/wishes/create', 'b4-wish-create', { src: 'text', item_name: 'B4 許願 重複送出測試', quantity: 1 })).json.data;
+    const p1 = await BB('POST', '/api/v1/wishes/plus', 'b4-plus-1', { wish_id: 'W-SEED-001' });
+    const p2 = await BB('POST', '/api/v1/wishes/plus', 'b4-plus-1', { wish_id: 'W-SEED-001' });
+    check('/wishes/plus 同一把 key 送兩次 → 回同一個結果', JSON.stringify(p1.json) === JSON.stringify(p2.json), [p1.json, p2.json]);
+    const img = { file_name: 'ocr_temp_b4dupimg_202612071300001.jpg', data: 'x' };
+    const [i1, i2] = await Promise.all([BB('POST', '/api/v1/cart/add-image', 'b4-img-1', img), BB('POST', '/api/v1/cart/add-image', 'b4-img-1', img)]);
+    check('/cart/add-image 同一把 key「同時」送兩次（手機連點）→ 只建一筆', i1.json.data.cart_id === i2.json.data.cart_id
+      && (await B('GET', '/api/v1/cart/list')).json.data.filter((c) => c.cart_id === i1.json.data.cart_id).length === 1, [i1.json.data?.cart_id, i2.json.data?.cart_id]);
+    // 出貨申請：兩張已報價的單
+    const mk = async (name) => {
+      const id = (await B('POST', '/api/v1/cart/add-text', { body: { name, qty: 1 } })).json.data.cart_id;
+      await B('POST', '/api/v1/cart/confirm', { body: { cart_ids: [id] } });
+      const o = (await B('POST', '/api/v1/orders/checkout', { body: { cart_ids: [id], pickup: { type: 'cvs' }, invoice: { type: 'carrier' } } })).json.data;
+      const d = (await api('GET', `/api/v1/orders/detail?order_id=${o.order_id}`, { token: owner })).json.data;
+      await api('POST', '/api/v1/orders/quote', { token: owner, body: { order_id: o.order_id, items: d.items.map((i) => ({ item_id: i.item_id, unit_price_twd: 200 })) } });
+      return o.order_id;
+    };
+    const oids = [await mk('B4 出貨申請 A'), await mk('B4 出貨申請 B')];
+    const body = { kind: 'merge', order_ids: oids };
+    const [q1, q2] = await Promise.all([BB('POST', '/api/v1/ship-requests/create', 'b4-sr-1', body), BB('POST', '/api/v1/ship-requests/create', 'b4-sr-1', body)]);
+    check('/ship-requests/create 同一把 key 同時送兩次 → 同一筆申請（不會一筆成功一筆 ALREADY_REQUESTED）', q1.status === 200 && q2.status === 200
+      && q1.json.data.request_id === q2.json.data.request_id, [q1.json, q2.json]);
+    await B('POST', '/api/v1/ship-requests/cancel', { body: { request_id: q1.json.data.request_id } });
+    check('許願建立也有冪等（同一把 key 重送不會多一筆）', (await BB('POST', '/api/v1/wishes/create', 'b4-wish-create', { src: 'text', item_name: 'B4 許願 重複送出測試', quantity: 1 })).json.data.wish_id === w1.wish_id);
+
+    // 掃標籤：同一張標籤 10 秒內重掃（不同 key，例如重新打開視窗）→ 不記第二筆
+    const no = (await api('GET', '/api/v1/members/list', { token: owner })).json.data.find((m) => m.line_user_id === 'U_buyer2');
+    const rec = (key) => api('POST', '/api/v1/purchase/record', { token: helper, idem: key, body: { member_no: no.member_no, code: '4901234567894', name: 'B4 掃標籤 防重複', price_twd: 300, qty: 1 } });
+    const g1 = await rec('b4-scan-1');
+    const g2 = await rec('b4-scan-2');
+    const cartNow = (await api('GET', '/api/v1/cart/list', { token: buyer2 })).json.data.filter((c) => c.name === 'B4 掃標籤 防重複');
+    check('掃標籤登記：同一張標籤 10 秒內重掃 → 回第一次的結果（duplicate: true），客人購物車只多一筆', g1.status === 200 && g2.json.data.duplicate === true
+      && g2.json.data.ref === g1.json.data.ref && cartNow.length === 1, [g1.json, g2.json, cartNow.length]);
     }
 
     // 「還沒開團」只會發生在全新的資料庫（示範資料一定有團），所以另開一個空的資料庫測。

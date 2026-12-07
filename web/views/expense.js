@@ -67,14 +67,14 @@ export async function render(root, ctx) {
           try {
             const r = await POST('/api/v1/procurement/ocr', { proc_id: state.proc.proc_id, image_data_url: dataUrl });
             state.ocr = r; state.receiptUrl = r.receipt_url;
-            toast('已讀取金額，請確認後再送出');
+            toast('收據已存，金額先帶入預估成本，請照收據修改');
             renderStep3();
           } catch (err) { fail(err); }
         },
       });
-      body.append(h('div', { class: 'muted small', style: 'margin-bottom:8px' }, `商品：${state.proc.name_zh}（${state.proc.sku}）`), file, preview);
+      body.append(h('div', { class: 'muted small', style: 'margin-bottom:8px' }, `商品：${state.proc.name_zh}${state.proc.sku ? `（${state.proc.sku}）` : ''}`), file, preview);
       body.append(h('div', { class: 'tiny muted', style: 'margin-top:10px' },
-        '雛型未接 OCR 服務，讀出的金額為模擬值；正式版為 GPT-4o Vision，prompt 限縮為「只回傳金額數字」。'));
+        '這一頁不會讀收據：照片會存起來對帳，金額先帶入這件商品的預估成本，請照收據上的實際金額修改後再送出。'));
     }
     step2.append(body);
   }

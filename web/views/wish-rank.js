@@ -1,4 +1,4 @@
-import { GET, POST, h, nt, dt, toast, fail, modal, session, flower, downloadCsv } from '../app.js';
+import { GET, POST, h, nt, dt, toast, fail, modal, session, flower, downloadCsv, twToday } from '../app.js';
 
 /**
  * 許願與＋1 排行（2026-11-25 照周小姐影片 2）。
@@ -71,7 +71,7 @@ export async function render(root, ctx) {
 /** 頁首「↗ 匯出備份」：目前的排行存成 CSV。 */
 export async function exportBackup() {
   const rows = await GET('/api/v1/wishes/ranking?progress=all');
-  downloadCsv(`heeehababy-wish-ranking-${new Date().toISOString().slice(0, 10)}.csv`, [
+  downloadCsv(`heeehababy-wish-ranking-${twToday()}.csv`, [
     { label: '排名', key: 'rank' }, { label: '品名', key: 'item_name' }, { label: '品牌', key: 'brand' },
     { label: '想要人數', key: 'wants' }, { label: '進度', key: 'progress' }, { label: '尋找進度', key: 'progress_note' },
     { label: '許願的人', key: 'nickname' }, { label: '許願時間', key: 'wished_at' },

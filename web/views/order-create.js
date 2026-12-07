@@ -92,7 +92,7 @@ export async function openCreateOrder(onDone) {
     { label: '取消', onClick: (close) => close() },
     {
       label: '建立訂單', primary: true,
-      onClick: async (close) => {
+      onClick: async (close, { key }) => {
         if (!picked) throw new Error('請先選擇客人');
         const items = lines.filter((l) => l.name.value.trim()).map((l) => ({
           name: l.name.value.trim(),
@@ -103,7 +103,7 @@ export async function openCreateOrder(onDone) {
         if (!items.length) throw new Error('至少要填一個品名');
         const r = await POST('/api/v1/orders/create', {
           member_no: picked.member_no, items, pickup_type: pickup.value, note: note.value.trim(),
-        });
+        }, { idempotencyKey: key });
         close();
         toast(`已替 ${r.nickname} 建立訂單 ${r.order_id}（${nt(r.total_twd)}）。${r.next}`);
         if (onDone) onDone(r);

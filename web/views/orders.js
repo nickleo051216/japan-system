@@ -1,4 +1,4 @@
-import { GET, POST, h, nt, dt, statusTag, toast, fail, modal, session, downloadCsv } from '../app.js';
+import { GET, POST, h, nt, dt, statusTag, toast, fail, modal, session, downloadCsv, twToday } from '../app.js';
 import { openCreateOrder } from './order-create.js';
 
 const STATUSES = ['待確認', '已報價', '已到貨', '已出貨', '已送達', '缺貨', '已取消'];
@@ -192,7 +192,7 @@ export async function render(root, ctx) {
   function shipDialog(o) {
     const reason = h('input', { type: 'text', placeholder: '未付款時必填，會寫入稽核紀錄' });
     const body = h('div', {},
-      h('div', { class: 'banner info' }, '此路徑不經掃碼核對，出貨紀錄會標記為「未經核對」（F-19）。'),
+      h('div', { class: 'banner info' }, '這裡出貨不經過掃碼核對，出貨紀錄會標成「未經核對」。'),
       o.paid ? null : h('div', { class: 'banner warn' }, '這張單尚未付款，需店主權限並填寫覆寫原因。'),
       h('label', { class: 'field' }, h('span', {}, '覆寫原因'), reason));
     modal(`出貨 ${o.order_id}`, body, [{
@@ -201,7 +201,7 @@ export async function render(root, ctx) {
         const r = await POST('/api/v1/orders/ship', { order_id: o.order_id, override_reason: reason.value || null, verified_by_scan: false });
         close();
         toast('已出貨，並產生客人通知');
-        if (r.notification) modal('出貨通知（雛型不發送 LINE 推播）', h('pre', { style: 'white-space:pre-wrap;margin:0;font:inherit' }, r.notification));
+        if (r.notification) modal('出貨通知（已透過 LINE 傳給客人）', h('pre', { style: 'white-space:pre-wrap;margin:0;font:inherit' }, r.notification));
         load();
       },
     }]);
@@ -212,7 +212,7 @@ export async function render(root, ctx) {
     const last5 = h('input', { type: 'text', placeholder: '帳號後五碼（選填）' });
     const result = h('div', { style: 'margin-top:10px' });
     const body = h('div', {},
-      h('p', { class: 'small muted', style: 'margin-top:0' }, '以金額比對未付款訂單。多筆符合時必須人工指定，金額不符不會自動認列（F-06）。'),
+      h('p', { class: 'small muted', style: 'margin-top:0' }, '用金額找還沒付款的訂單。有好幾筆一樣時要自己選，金額對不上不會自動入帳。'),
       h('label', { class: 'field' }, h('span', {}, '入帳金額 (TWD)'), amount),
       h('label', { class: 'field' }, h('span', {}, '匯款後五碼'), last5),
       h('button', {
@@ -257,6 +257,6 @@ export async function exportBackup() {
     { label: '品項', get: (o) => (o.items || []).map((i) => `${i.name_zh || i.name}×${i.qty}${i.size ? `(${i.size})` : ''}`).join('、') },
     { label: '取貨', key: 'pickup' }, { label: '建立時間', key: 'created_at' },
   ];
-  downloadCsv(`heeehababy-orders-${new Date().toISOString().slice(0, 10)}.csv`, cols, rows);
+  downloadCsv(`heeehababy-orders-${twToday()}.csv`, cols, rows);
   toast(`已匯出 ${rows.length} 張訂單`);
 }

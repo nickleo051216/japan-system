@@ -10,6 +10,7 @@ const { uid, now } = require('../lib/ids');
 const { round2 } = require('../lib/money');
 const notify = require('../lib/notify');
 const storage = require('../lib/storage');
+const procKey = require('../lib/proc-key');
 // 買家合約的資料形狀。共用同一份，後台改欄位時買家端不會悄悄跟著跑掉。
 const buyerShape = require('./buyer');
 
@@ -30,14 +31,22 @@ async function itemsOf(orderId) {
 
 /** Procurement state per order — drives the scan check 6. */
 async function procurementCoverage(orderId) {
+  // 2026-12-07（B1）：沒有 sku 的品項也比對得到採買列；「尚缺」列品名（以前是 sku，沒 sku 的變成空白）
+  const match = await procKey.matchSql('pr', 'oi');
   const rows = await db.all(
-    `SELECT oi.sku, oi.qty, pr.state, pr.got_qty, pr.need_qty
+    `SELECT oi.sku, oi.qty, oi.size, coalesce(p.name_zh, oi.name) AS name, pr.state, pr.got_qty, pr.need_qty
        FROM order_items oi
        JOIN orders o ON o.order_id = oi.order_id
-       LEFT JOIN procurements pr ON pr.sku = oi.sku AND pr.batch = o.batch
-      WHERE oi.order_id = ?`, orderId);
+       LEFT JOIN products p ON p.sku = oi.sku
+       LEFT JOIN procurements pr ON ${match} AND pr.batch = o.batch
+      WHERE oi.order_id = ? ORDER BY oi.item_id`, orderId);
   const missing = rows.filter((r) => r.state !== 'got');
-  return { total: rows.length, missing: missing.map((r) => r.sku), complete: rows.length > 0 && missing.length === 0 };
+  return {
+    total: rows.length,
+    missing: missing.map((r) => `${r.name || r.sku || '（未命名品項）'}${r.size ? `（${r.size}）` : ''} ×${r.qty}`),
+    missing_skus: missing.map((r) => r.sku || null),
+    complete: rows.length > 0 && missing.length === 0,
+  };
 }
 
 // F-03 訂單查詢 — a buyer only ever sees their own orders.

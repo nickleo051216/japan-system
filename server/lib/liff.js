@@ -81,12 +81,33 @@ async function verifyIdToken(token) {
 async function ensureMember(sub, displayName) {
   const existing = await db.one('SELECT * FROM members WHERE line_user_id = ?', sub);
   if (existing) return existing;
-  const nickname = String(displayName || '').trim() || `客人${sub.slice(-4)}`;
-  await db.run(
-    `INSERT INTO members (line_user_id, nickname, display_name, role, status, bound_at)
-     VALUES (?,?,?,'buyer','已綁定',?) ON CONFLICT (line_user_id) DO NOTHING`,
-    sub, nickname, displayName || null, now());
+  const base = (String(displayName || '').trim() || `客人${sub.slice(-4)}`).slice(0, 40);
+  // 2026-12-07（B2）：LINE 名稱跟別人一樣時，members_nickname_uq（不分大小寫）會擋下來。
+  // 以前直接 500、前台顯示「系統忙碌中」，新客人進不來。現在自動加尾碼：
+  //   小美 → 小美#3f2a（LINE sub 末 4 碼）→ 小美#9c1d3f2a（末 8 碼）→ 再撞就加亂數。
+  // 客人之後可以自己在「我的資料」改稱呼。
+  const tail = sub.replace(/[^0-9a-z]/gi, '').toLowerCase();
+  const candidates = [base, `${base}#${tail.slice(-4)}`, `${base}#${tail.slice(-8)}`];
+  for (let i = 0; i < 3; i++) candidates.push(`${base}#${Math.random().toString(36).slice(2, 8)}`);
+  for (const nickname of candidates) {
+    if (await db.one('SELECT 1 AS x FROM members WHERE lower(trim(nickname)) = lower(trim(?))', nickname)) continue;
+    try {
+      await db.run(
+        `INSERT INTO members (line_user_id, nickname, display_name, role, status, bound_at)
+         VALUES (?,?,?,'buyer','已綁定',?) ON CONFLICT (line_user_id) DO NOTHING`,
+        sub, nickname, displayName || null, now());
+    } catch (e) {
+      if (isNicknameTaken(e)) continue;          // 同一瞬間別人搶走這個名字：換下一個
+      throw e;
+    }
+    break;
+  }
   return await db.one('SELECT * FROM members WHERE line_user_id = ?', sub);
+}
+
+/** Postgres 23505 撞到 members_nickname_uq。 */
+function isNicknameTaken(e) {
+  return !!e && (e.code === '23505' || /duplicate key/i.test(e.message || '')) && /nickname/i.test(`${e.constraint || ''} ${e.message || ''} ${e.detail || ''}`);
 }
 
 /** 一張 LINE ID Token → members 一列。驗不過一律 401。 */
@@ -98,4 +119,4 @@ async function fromIdToken(token) {
   return member;
 }
 
-module.exports = { fromIdToken, verifyIdToken, ensureMember };
+module.exports = { fromIdToken, verifyIdToken, ensureMember, isNicknameTaken };

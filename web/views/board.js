@@ -132,10 +132,10 @@ export async function render(root, ctx) {
     return h('div', { class: 'lc-card' },
       h('div', { class: 'lc-photo' },
         r.image_url ? h('img', { src: r.image_url, alt: r.name_zh, loading: 'lazy' }) : null,
-        h('span', { class: 'lc-no mono' }, r.sku),
+        h('span', { class: 'lc-no' + (r.sku ? ' mono' : '') }, r.sku || '無貨號'),
         h('span', { class: 'tag ' + tone }, label)),
       h('div', { class: 'lc-body' },
-        h('div', { class: 'lc-name' }, r.name_zh, r.brand ? h('span', { class: 'tiny muted' }, `　${r.brand}`) : null),
+        h('div', { class: 'lc-name' }, r.name_zh || '（未命名品項）', r.size ? h('span', { class: 'tiny muted' }, `（${r.size}）`) : null, r.brand ? h('span', { class: 'tiny muted' }, `　${r.brand}`) : null),
         h('div', { class: 'tiny muted' }, `要買 ${r.need_qty} 件${r.got_qty ? `・買到 ${r.got_qty}` : ''}`,
           'price_twd' in r ? `・售價 ${nt(r.price_twd)}` : '', 'est_cost_jpy' in r && r.est_cost_jpy ? `・參考 ${jpy(r.est_cost_jpy)}` : ''),
         h('div', { class: 'tiny' }, '下單：' + (r.buyers.length ? r.buyers.map((b) => `${b.nickname}×${b.qty}`).join('、') : '—')),
@@ -300,13 +300,14 @@ export async function render(root, ctx) {
       h('label', { class: 'field' }, h('span', {}, '商品／款式備註（選填）'), note),
       msg), [{
       label: '確認已採買 1 件', primary: true,
-      onClick: async (close) => {
+      onClick: async (close, { key }) => {
         if (!st.member) { say('請先選客人', true); return; }
         if (!name.value.trim()) { say(st.photo && st.photo.ocr === 'reading' ? 'AI 還在讀照片，等一下或直接填商品名稱' : '請填商品名稱（或先按「📷 拍商品」）', true); return; }
         try {
           const r = await POST('/api/v1/purchase/record', { member_no: st.member.member_no, key: st.match ? st.match.key : null,
             code: code.value.trim() || null, name: name.value.trim(), price_twd: priceIn.value === '' ? null : Number(priceIn.value),
-            note: note.value.trim() || null, order_id: order.value || null, qty: 1, photo_id: st.photo ? st.photo.photo_id : null });
+            note: note.value.trim() || null, order_id: order.value || null, qty: 1, photo_id: st.photo ? st.photo.photo_id : null },
+            { idempotencyKey: key });   // 2026-12-07（B4）：重按同一次登記用同一把 key
           stopPoll();
           close();
           toast(`已登記：${r.name} → ${r.member.nickname}${r.type === 'order' ? ` 的訂單 ${r.order_id}` : ' 的購物車'}${r.notified ? '，已通知客人' : ''}`);

@@ -16,6 +16,7 @@ const { ok } = require('../lib/http');
 const { now, uid, nextOrderId } = require('../lib/ids');
 const storage = require('../lib/storage');
 const checkoutPrefs = require('../lib/checkout-prefs');
+const pk = require('../lib/pickup');
 const schema = require('../lib/schema');
 const { orderShape, statementShape, bget, bpost, err, num, int } = require('./buyer');
 
@@ -28,7 +29,7 @@ async function myOrder(orderId, user) {
 
 // ---- 18 結帳 ---------------------------------------------------------------
 
-function invoiceText(inv) {
+function invoiceText(inv, me) {
   const type = String((inv && inv.type) || 'carrier');
   if (type === 'donate') {
     // v1.8：可以帶捐贈碼（3～7 位數字）
@@ -42,10 +43,18 @@ function invoiceText(inv) {
     const company = inv && inv.company ? String(inv.company).trim().slice(0, 60) : '';
     return company ? `統編 ${id} ${company}` : `統編 ${id}`;
   }
+  const incomplete = (message, field) => Object.assign(err('INVOICE_INCOMPLETE', message), { details: { missing: [field] } });
+  // 2026-12-07（B3）：自然人憑證
+  if (type === 'citizen') {
+    const id = String((inv && inv.citizen_id) || '').trim().toUpperCase();
+    if (!checkoutPrefs.CITIZEN_RE.test(id)) throw incomplete(checkoutPrefs.CITIZEN_MSG, 'citizen_id');
+    return `自然人憑證 ${id}`;
+  }
   if (type !== 'carrier') throw err('BAD_INVOICE', '發票類型不正確');
-  const carrier = String((inv && inv.carrier) || '');
-  if (carrier && !/^\/[0-9A-Z.+-]{7}$/.test(carrier)) throw err('BAD_CARRIER', '載具格式不正確');
-  return carrier ? `手機載具 ${carrier}` : '手機載具';
+  // 2026-12-07（B3）：手機條碼一定要有、格式要對。沒帶就用會員資料存的載具；兩邊都沒有 → INVOICE_INCOMPLETE
+  const carrier = String((inv && inv.carrier) || (me && me.carrier) || '').trim().toUpperCase();
+  if (!checkoutPrefs.CARRIER_RE.test(carrier)) throw incomplete(checkoutPrefs.CARRIER_MSG, 'carrier');
+  return `手機載具 ${carrier}`;
 }
 
 bpost('/api/v1/orders/checkout', async ({ me, body }) => {
@@ -56,7 +65,12 @@ bpost('/api/v1/orders/checkout', async ({ me, body }) => {
   const filled = checkoutPrefs.fill(me, body);
   const pickupType = String((filled.pickup && filled.pickup.type) || '');
   if (!['cvs', 'home'].includes(pickupType)) throw err('BAD_PICKUP', '請選擇取貨方式');
-  const invoice = invoiceText(filled.invoice);
+  // 2026-12-07（B3）：寄送資料要齊。門市／地址一律從會員資料帶（前台送的不採信）；
+  // 超商要有門市名稱，宅配要有收件人、手機、地址 → 不齊回 PICKUP_INCOMPLETE（details.missing）
+  const recipientIn = (body.recipient_name !== undefined && body.recipient_name !== null && String(body.recipient_name).trim())
+    ? String(body.recipient_name).trim().slice(0, 30) : null;
+  pk.resolve(me, { type: pickupType, recipient: recipientIn || undefined });
+  const invoice = invoiceText(filled.invoice, me);
 
   const items = await db.all(
     `SELECT * FROM cart_items WHERE line_user_id = ? AND cart_id = ANY(?::text[])

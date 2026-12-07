@@ -9,6 +9,11 @@
  *              沒帶 addr → 用會員資料裡的宅配地址。
  *   兩種都找不到可寄的地方 → 400 PICKUP_INCOMPLETE（請客人先補資料）。
  *
+ * 2026-12-07（上線前必修 B3，後端是最後一道防線）：
+ *   超商：一定要有門市名稱（store_name）。只有門市代號、或會員預設門市沒有名稱 → PICKUP_INCOMPLETE。
+ *   宅配：收件人、手機（09 開頭 10 碼）、地址三個都必填。缺哪個就在 error.details.missing 列哪個
+ *         （'recipient'｜'phone'｜'addr'）。收件人沒帶就用會員資料的收件人姓名；手機沒帶用會員資料的手機。
+ *
  * 存進資料庫的是「解析後」的完整寄送資訊（含 from_default：有沒有沿用會員預設），
  * 這樣會員之後改了預設門市，這筆申請要寄去哪裡也不會跟著變。
  *
@@ -19,7 +24,14 @@ const { HOME_PICKUP } = require('./shipfee');
 
 const clip = (v, max) => (v === undefined || v === null ? null : String(v).trim().slice(0, max) || null);
 
-const bad = (code, message) => Object.assign(new Error(message), { code, status: 400 });
+const bad = (code, message, details) => Object.assign(new Error(message), { code, status: 400, ...(details ? { details } : {}) });
+
+/** 台灣手機：09 開頭 10 碼（中間的 - 或空白不算）。合格回 0912345678 這種形狀，不合格回 null。 */
+function normPhone(v) {
+  const d = String(v || '').replace(/[\s-]/g, '');
+  return /^09\d{8}$/.test(d) ? d : null;
+}
+const FIELD_ZH = { recipient: '收件人', phone: '手機（09 開頭 10 碼）', addr: '地址' };
 
 /**
  * 把前台送的 pickup 解析成完整的寄送資訊。input 沒帶（undefined／null）回 null = 沿用訂單原本的寄送方式。
@@ -36,8 +48,18 @@ function resolve(member, input) {
   if (type === 'home') {
     const given = clip(input.addr, 200);
     const addr = given || clip(m.home_addr, 200);
-    if (!addr) throw bad('PICKUP_INCOMPLETE', '宅配要填地址（會員資料裡也還沒有宅配地址）');
-    return { type: 'home', addr, recipient, from_default: !given };
+    // 宅配的收件人要是真的收件人：只認帶來的 recipient 或會員資料的收件人姓名，不拿 LINE 暱稱充數
+    const homeRecipient = clip(input.recipient, 30) || clip(m.recipient_name, 30);
+    const phoneRaw = input.phone !== undefined && input.phone !== null && String(input.phone).trim() ? input.phone : m.phone;
+    const phone = normPhone(phoneRaw);
+    const missing = [];
+    if (!homeRecipient) missing.push('recipient');
+    if (!phone) missing.push('phone');
+    if (!addr) missing.push('addr');
+    if (missing.length) {
+      throw bad('PICKUP_INCOMPLETE', `宅配要填${missing.map((k) => FIELD_ZH[k]).join('、')}`, { missing });
+    }
+    return { type: 'home', addr, recipient: homeRecipient, phone, from_default: !given };
   }
 
   const givenStore = clip(input.store_name, 60) || clip(input.store_id, 30);
@@ -52,7 +74,9 @@ function resolve(member, input) {
     recipient,
     from_default: !givenStore,
   };
-  if (!out.store_name && !out.store_id) throw bad('PICKUP_INCOMPLETE', '超商取貨要選門市（會員資料裡也還沒有預設門市）');
+  if (!out.store_name) {
+    throw bad('PICKUP_INCOMPLETE', givenStore ? '超商取貨要有門市名稱' : '超商取貨要選門市（會員資料裡也還沒有預設門市）', { missing: ['store_name'] });
+  }
   return out;
 }
 
@@ -77,4 +101,4 @@ function parse(v) {
   return v;
 }
 
-module.exports = { resolve, columns, describe, parse };
+module.exports = { resolve, columns, describe, parse, normPhone };
