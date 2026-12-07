@@ -23,6 +23,8 @@ const storage = require('../lib/storage');
 const drops = require('../lib/drops');
 const { currentBatch } = require('../lib/batch');
 const schema = require('../lib/schema');
+const liff = require('../lib/liff');
+const checkoutPrefs = require('../lib/checkout-prefs');
 const { get, post, ok } = require('../lib/http');
 const { now, uid } = require('../lib/ids');
 
@@ -168,11 +170,27 @@ bpost('/api/v1/me/update', async ({ me, body }) => {
   if (body.nickname !== undefined && !String(body.nickname).trim()) {
     throw err('BAD_NICKNAME', '暱稱不能空白');
   }
+  if (body.nickname !== undefined) {
+    body.nickname = String(body.nickname).trim();
+    if (body.nickname.length > 40) throw err('BAD_NICKNAME', '暱稱最多 40 個字');
+    // 2026-12-07（B2）：撞名回 409，不要讓唯一索引丟 500
+    if (await db.one('SELECT 1 AS x FROM members WHERE lower(trim(nickname)) = lower(?) AND line_user_id <> ?', body.nickname, me.line_user_id)) {
+      throw err('NICKNAME_TAKEN', '這個暱稱已經有人用了，請換一個', 409);
+    }
+  }
   if (body.phone) {
-    if (!/^09\d{2}-?\d{3}-?\d{3}$/.test(String(body.phone))) throw err('BAD_PHONE', '手機格式不正確');
+    // 2026-12-07：09 開頭 10 碼；「-」和空白先拿掉，存純數字
+    const digits = String(body.phone).replace(/[\s-]/g, '');
+    if (!/^09\d{8}$/.test(digits)) throw err('BAD_PHONE', '手機格式不正確（09 開頭 10 碼）');
+    body.phone = digits;
   }
   if (body.carrier) {
-    if (!/^\/[0-9A-Z.+-]{7}$/.test(String(body.carrier))) throw err('BAD_CARRIER', '載具格式不正確');
+    // 2026-12-07：手機條碼（/ABC1234）或自然人憑證（AB12345678901234）都收。格式錯照舊回 BAD_CARRIER（見交接檔）
+    const c = String(body.carrier).trim().toUpperCase();
+    if (!checkoutPrefs.CARRIER_RE.test(c) && !checkoutPrefs.CITIZEN_RE.test(c)) {
+      throw err('BAD_CARRIER', '載具格式不正確：手機條碼是「/」加 7 碼，自然人憑證是 2 碼英文加 14 碼數字');
+    }
+    body.carrier = c;
   }
   if (body.recipient_name !== undefined && body.recipient_name !== null && String(body.recipient_name).trim().length > 30) {
     throw err('BAD_RECIPIENT', '收件人姓名最多 30 個字');
@@ -183,8 +201,17 @@ bpost('/api/v1/me/update', async ({ me, body }) => {
   const fields = ME_FIELDS.filter((f) => body[f] !== undefined && (f !== 'recipient_name' || has024));
   if (fields.length) {
     const sets = fields.map((f) => `${f} = ?`).join(', ');   // 欄名來自上面的白名單，非使用者輸入
-    await db.run(`UPDATE members SET ${sets} WHERE line_user_id = ?`,
-      ...fields.map((f) => (body[f] === '' ? null : body[f])), me.line_user_id);
+    try {
+      await db.run(`UPDATE members SET ${sets} WHERE line_user_id = ?`,
+        ...fields.map((f) => (body[f] === '' ? null : body[f])), me.line_user_id);
+    } catch (e) {
+      if (liff.isNicknameTaken(e)) throw err('NICKNAME_TAKEN', '這個暱稱已經有人用了，請換一個', 409);
+      // 026 還沒跑：members.carrier 的 check 只收手機條碼
+      if (e.code === '23514' && /carrier/.test(`${e.constraint || ''} ${e.message || ''}`)) {
+        throw err('NOT_READY', '自然人憑證還沒開通（資料庫還沒更新），請先用手機條碼', 503);
+      }
+      throw e;
+    }
   }
   return ok(await profileShape(await db.one('SELECT * FROM members WHERE line_user_id = ?', me.line_user_id)));
 });

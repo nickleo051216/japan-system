@@ -65,7 +65,7 @@ export async function render(root) {
   root.append(h('div', { class: 'card' },
     h('div', { class: 'card-head' }, h('h2', {}, '商品型錄')),
     h('div', { class: 'table-wrap' }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'SKU'), h('th', {}, '品名'), h('th', {}, '當地品名'), h('th', {}, '品牌'),
+      h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, '貨號'), h('th', {}, '品名'), h('th', {}, '當地品名'), h('th', {}, '品牌'),
         'price_twd' in (products[0] || {}) ? h('th', {}, '售價') : null,
         session.can('order.read.cost') ? h('th', {}, '預估進價') : null,
         session.can('order.read.cost') ? h('th', {}, '實際進價') : null)),

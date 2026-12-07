@@ -143,6 +143,10 @@ get('/api/v1/purchase/orders', async ({ actor, query }) => {
   return ok(auth.redact(actor, rows.map((o) => ({ ...o, total_twd: num(o.total_twd), items: Number(o.items) }))));
 });
 
+/** 掃標籤重複登記的防呆（同一程序內，10 秒）。 */
+const RECORD_DEDUPE_MS = 10_000;
+const recentRecords = new Map();
+
 post('/api/v1/purchase/record', async ({ actor, body }) => {
   auth.requireCap(actor, 'procurement.write');
   const m = await memberOf(body.member_no);
@@ -172,6 +176,11 @@ post('/api/v1/purchase/record', async ({ actor, body }) => {
   const imageRef = (item && item.image_url) || (photo && photo.image_path) || null;
   const note = text(body.note, 80);
   const code = text(body.code, 60);
+  // 2026-12-07（B4）：同一個人 10 秒內把同一張標籤記到同一位客人兩次（手抖連掃、連點）→
+  // 不再記第二筆，回第一次的結果（duplicate: true）。
+  const sig = [actor.line_user_id, m.member_no, body.key || '', code || '', name, body.order_id || '', qty].join('\u0000');
+  const prev = recentRecords.get(sig);
+  if (prev && Date.now() - prev.at < RECORD_DEDUPE_MS) return ok({ ...prev.data, duplicate: true });
   const ref = uid('BUY');
   let target;
   let link;
@@ -215,5 +224,8 @@ post('/api/v1/purchase/record', async ({ actor, body }) => {
   }
   await audit.record({ actor: actor.line_user_id, action: 'purchase.record', target: target.order_id || target.cart_id,
     detail: { name, qty, price_twd: priceTwd, to: target.type, member_no: m.member_no, code, photo_id: photo ? photo.draft_id : null }, result: 'ok' });
-  return ok({ ref, ...target, name, qty, price_twd: priceTwd, notified, member: { member_no: m.member_no, nickname: m.nickname } });
+  const data = { ref, ...target, name, qty, price_twd: priceTwd, notified, member: { member_no: m.member_no, nickname: m.nickname } };
+  recentRecords.set(sig, { at: Date.now(), data });
+  for (const [k, v] of recentRecords) if (Date.now() - v.at >= RECORD_DEDUPE_MS) recentRecords.delete(k);
+  return ok(data);
 });

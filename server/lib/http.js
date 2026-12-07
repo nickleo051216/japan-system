@@ -86,19 +86,26 @@ function sendText(res, status, text) {
  * 加上 actor 之後，重播最多只能拿回自己本來就看得到的東西。
  * 前綴進的是既有的 key 欄位，不動資料表結構。
  */
-const scopedKey = (key, actorId) => `${actorId || 'anon'}:${key}`;
+//
+// 2026-12-07（B4 補充）：再加上路徑，並且 24 小時後失效。
+//   - 前台每個動作用固定前綴的 key（例："checkout"、"plus:<wish_id>"），不同端點同一把 key 不會互相回放。
+//   - 隔天同一位客人用到同一把 key，舊結果已經過期，會照常重新執行。
+const scopedKey = (key, actorId, path) => `${actorId || 'anon'}:${path ? `${path}:` : ''}${key}`;
+const IDEMPOTENCY_TTL_HOURS = 24;
 
-async function idempotencyLookup(key, actorId) {
+async function idempotencyLookup(key, actorId, path) {
   if (!key) return null;
-  const row = await db.one('SELECT response FROM idempotency WHERE key = ?', scopedKey(key, actorId));
+  const row = await db.one(
+    `SELECT response FROM idempotency WHERE key = ? AND created_at > now() - interval '${IDEMPOTENCY_TTL_HOURS} hours'`,
+    scopedKey(key, actorId, path));
   return row ? JSON.parse(row.response) : null;
 }
-async function idempotencyStore(key, payload, actorId) {
+async function idempotencyStore(key, payload, actorId, path) {
   if (!key) return;
   await db.run(
     'INSERT INTO idempotency (key, response, created_at) VALUES (?,?,?) ' +
     'ON CONFLICT (key) DO UPDATE SET response = excluded.response, created_at = excluded.created_at',
-    scopedKey(key, actorId), JSON.stringify(payload), now());
+    scopedKey(key, actorId, path), JSON.stringify(payload), now());
 }
 
 module.exports = { get, post, raw, add, match, ok, fail, send, sendText, readJson, readForm, idempotencyLookup, idempotencyStore, routes };

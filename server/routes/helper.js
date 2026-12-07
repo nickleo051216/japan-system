@@ -25,6 +25,7 @@ const { get, post, ok } = require('../lib/http');
 const { now, uid } = require('../lib/ids');
 const { bpost, err, num } = require('./buyer');
 const { boardRows, recordExpense } = require('./procurement');
+const procKey = require('../lib/proc-key');
 const opCosts = require('../lib/costs');
 const schema = require('../lib/schema');
 
@@ -219,7 +220,7 @@ async function claimShape(c, { withOwner = false } = {}) {
     'image_url');
   const procIds = [...new Set(receipts.flatMap((r) => r.proc_ids || []))];
   const names = procIds.length ? await db.all(
-    'SELECT pr.proc_id, p.name_zh FROM procurements pr JOIN products p ON p.sku = pr.sku WHERE pr.proc_id = ANY(?::text[])', procIds) : [];
+    `SELECT pr.proc_id, ${(await procKey.hasItemKey()) ? 'coalesce(p.name_zh, pr.name)' : 'p.name_zh'} AS name_zh FROM procurements pr LEFT JOIN products p ON p.sku = pr.sku WHERE pr.proc_id = ANY(?::text[])`, procIds) : [];
   const nameOf = new Map(names.map((n) => [n.proc_id, n.name_zh]));
   return {
     claim_id: c.claim_id, ...claimTitle(c, receipts.length), batch: c.batch, status: c.status, status_zh: CLAIM_ZH[c.status],

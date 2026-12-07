@@ -25,11 +25,11 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 
 | 狀態 | 用途 | 錯誤碼 |
 |---|---|---|
-| 400 | 輸入格式錯 | `BAD_NAME` `BAD_QTY` `BAD_IMAGE` `BAD_FILE_NAME` `BAD_SRC` `BAD_URL` `BAD_INVOICE` `BAD_TAX_ID` `BAD_PICKUP` `BAD_LAST5` `BAD_PAYWAY` `BAD_PHONE` `BAD_CARRIER` `BAD_NICKNAME` `EMPTY_CART` `BAD_JSON` |
+| 400 | 輸入格式錯 | `BAD_NAME` `BAD_QTY` `BAD_IMAGE` `BAD_FILE_NAME` `BAD_SRC` `BAD_URL` `BAD_INVOICE` `BAD_TAX_ID` `BAD_PICKUP` `PICKUP_INCOMPLETE` `INVOICE_INCOMPLETE` `BAD_LAST5` `BAD_PAYWAY` `BAD_PHONE` `BAD_CARRIER` `BAD_NICKNAME` `EMPTY_CART` `BAD_JSON` |
 | 401 | 未登入／token 失效 | `UNAUTHENTICATED` |
 | 403 | 無權限 | `SUSPENDED`（棄單達上限，預設 1 次）`FORBIDDEN` |
 | 404 | 找不到 | `NOT_FOUND` `CART_NOT_FOUND` `ORDER_NOT_FOUND` `STATEMENT_NOT_FOUND` |
-| 409 | 業務規則不允許 | `SOLD_OUT` `DEADLINE_PASSED` `NOT_EDITABLE` `NOT_CONFIRMED` `NOT_QUOTED` `NOT_SPLITTABLE` `ILLEGAL_TRANSITION` `ALREADY_PAID` |
+| 409 | 業務規則不允許 | `SOLD_OUT` `DEADLINE_PASSED` `NOT_EDITABLE` `NOT_CONFIRMED` `NOT_QUOTED` `NOT_SPLITTABLE` `ILLEGAL_TRANSITION` `ALREADY_PAID` `NICKNAME_TAKEN` |
 | 5xx | 伺服器錯誤 | `INTERNAL`（前台只對 5xx 與網路錯誤自動重試） |
 
 ---
@@ -139,9 +139,9 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 
 ### 2. `POST /me/update`
 可更新欄位：`nickname phone cvs_brand cvs_store_id cvs_store_name cvs_addr home_addr carrier`（未帶的不動）
-- `nickname` 空白 → `BAD_NICKNAME`；重複 → DB 唯一索引擋下
-- `phone` 不符 `^09\d{2}-?\d{3}-?\d{3}$` → `BAD_PHONE`
-- `carrier` 不符 `^/[0-9A-Z.+-]{7}$` → `BAD_CARRIER`
+- `nickname` 空白 → `BAD_NICKNAME`；跟別人重複（不分大小寫）→ `409 NICKNAME_TAKEN`（2026-12-07）
+- `phone` 去掉「-」和空白後不符 `^09\d{8}$` → `BAD_PHONE`；存純數字 10 碼（2026-12-07）
+- `carrier` 手機條碼 `^/[0-9A-Z.+-]{7}$` 或自然人憑證 `^[A-Z]{2}\d{14}$`（2026-12-07），都不是 → `BAD_CARRIER`
 - 回：更新後的會員資料
 
 ### 3. `GET /home/summary`
@@ -301,10 +301,10 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
   { "type": "home", "addr": "新北市板橋區文化路一段 100 號 5 樓" }
   { "type": "cvs" }   // 只帶 type → 用會員資料的預設門市／宅配地址（跟結帳同一套）
   ```
-  - 超商：`store_name` 或 `store_id` 至少一個；都沒帶 = 用會員預設門市（`brand`、`addr` 也一起用預設）。
-  - 宅配：`addr` 沒帶 = 用會員的 `home_addr`。
+  - 超商：一定要有 `store_name`（2026-12-07 起只有 `store_id` 不算）；都沒帶 = 用會員預設門市（`brand`、`addr` 也一起用預設），會員預設也沒有門市名稱 → `PICKUP_INCOMPLETE`。
+  - 宅配：`recipient`、`phone`（09 開頭 10 碼，`-` 和空白不算）、`addr` 三個必填（2026-12-07）。沒帶的用會員的 `recipient_name`／`phone`／`home_addr`（收件人不會拿 LINE 暱稱充數）。回傳的 `pickup` 多 `recipient`、`phone`。
   - 不帶 `pickup` = 沿用訂單原本的寄送方式（跟 v1.6 一樣）。客人想順便改會員預設，請另外呼叫 `/me/update`。
-  - 錯誤：`400 BAD_PICKUP`（不是物件或 type 不是 cvs／home）、`400 PICKUP_INCOMPLETE`（超商沒門市、宅配沒地址，會員資料也沒有）。
+  - 錯誤：`400 BAD_PICKUP`（不是物件或 type 不是 cvs／home）、`400 PICKUP_INCOMPLETE`（`error.details.missing` 列出缺的欄位：`store_name`｜`recipient`｜`phone`｜`addr`）。
   - 核准後：併單＝出貨單和底下每張單都改寄這裡；**超商↔宅配換了**，第一張單（這一箱）的運費照新方式重算（只有待付款、沒進對帳單才改）。
     拆單＝先寄的子訂單寄這裡，先寄運費照新方式算；母單剩下的品項照原地址。LINE 通知會寫「寄到：…」。
   - 前台不用再把「改宅配到府（地址…）」寫在 `note` 開頭；`note` 照存、照顯示。
@@ -390,7 +390,8 @@ InboxItem：`{ notif_id, kind, title, text, body, path, order_id, statement_id, 
 ```
 - POST 只改有帶的欄位，帶 `null` 是清掉那一項。
 - `invoice` 三種，切換類型時沒用到的欄位會清掉：
-  - `{ type:"carrier", carrier }`：`/` 開頭加 7 碼，否則 `BAD_CARRIER`
+  - `{ type:"carrier", carrier }`：`/` 開頭加 7 碼，否則 `INVOICE_INCOMPLETE`（2026-12-07 前是 `BAD_CARRIER`）
+  - `{ type:"citizen", citizen_id }`：自然人憑證，2 碼英文大寫＋14 碼數字，否則 `INVOICE_INCOMPLETE`（2026-12-07 新增）
   - `{ type:"donate", donate_code }`：3～7 位數字，否則 `BAD_DONATE_CODE`
   - `{ type:"tax", tax_id, company }`：8 位數字（`BAD_TAX_ID`），公司抬頭必填（`BAD_COMPANY`）
 - `pickup` 跟出貨申請（第 30 項）**同一套格式**。門市和地址寫回會員資料（`cvs_*`／`home_addr`）。只帶 `{ type }` 就用會員現有的。錯誤碼同第 30 項（`BAD_PICKUP`、`PICKUP_INCOMPLETE`）。
@@ -446,6 +447,20 @@ BASE=https://<部署網址>/api/v1 node scripts/buyer-contract.test.js
 **47/47 通過 = 前台可直接接上。**
 
 ---
+
+## 4.4 v2.2 上線前必修（2026-12-07，三方盤點 B1～B4；026）
+
+| # | 變更 | 端點 |
+|---|---|---|
+| 1 | **新錯誤碼 `400 INVOICE_INCOMPLETE`**：選手機條碼（`carrier`）但載具不符 `^/[0-9A-Z.+-]{7}$`；或選自然人憑證（新類型 `{ type:"citizen", citizen_id }`）但不符 `^[A-Z]{2}\d{14}$`（小寫會先轉大寫）。`error.details.missing` 是 `["carrier"]` 或 `["citizen_id"]`。結帳時 `invoice.carrier` 沒帶就用會員資料的 `carrier`，兩邊都沒有也是這個錯。發票文字：「手機載具 /AB12+3C」「自然人憑證 AB12345678901234」 | `POST /orders/checkout`、`POST /me/checkout-prefs` |
+| 2 | **`PICKUP_INCOMPLETE` 變嚴格**，`error.details.missing` 列出缺的欄位：超商一定要有門市名稱（`store_name`），只有門市代號不算；宅配要收件人（`recipient`）、手機（`phone`，09 開頭 10 碼）、地址（`addr`）三個都有。結帳的門市／地址照舊一律讀會員資料（前台送的不採信），宅配收件人可以用 `recipient_name` 帶 | `POST /orders/checkout`、`POST /ship-requests/create`、`POST /me/checkout-prefs` |
+| 3 | **新錯誤碼 `409 NICKNAME_TAKEN`**：改暱稱跟別人一樣（不分大小寫、前後空白）。新客人第一次登入時 LINE 名稱撞名不會再 500，而是自動加尾碼（例「小美#3f2a」，LINE userId 末 4 碼；再撞用末 8 碼、再撞加亂數） | `POST /me/update`、LIFF 第一次登入 |
+| 4 | **Idempotency-Key 同時送兩次也只做一次**：以前要第一個做完、第二個才查得到快取；現在同一人同一把 key 的請求會排隊，第二個直接拿第一個的結果。所有買家 POST 都適用（`/wishes/plus`、`/ship-requests/create`、`/cart/add-image` 已用測試確認） | 所有 POST |
+| 5 | `/me/checkout-prefs` 存宅配時帶了 `recipient`、`phone`，會一起寫回會員資料（跟地址同一份） | `POST /me/checkout-prefs` |
+| 6 | Idempotency-Key 的快取鍵是「會員＋端點路徑＋key」，**24 小時後失效**。前台可以用固定前綴的 key（例 `"checkout"`），不會回放到別的客人或別的端點 | 所有 POST |
+| 7 | `/me/update`：`phone` 去掉「-」和空白後要符合 `^09\d{8}$`，存純數字；`carrier` 收手機條碼或自然人憑證（格式錯仍是 `BAD_CARRIER`）；`cvs_store_id` 等欄位送 `""` 等於清空 | `POST /me/update` |
+
+前台要配合：結帳／出貨申請／偏好設定在送出前就擋住缺的欄位；收到 `PICKUP_INCOMPLETE`／`INVOICE_INCOMPLETE` 時用 `details.missing` 標出要補的欄位。
 
 ## 4.5 v2.1 後台變更（2026-12-07，周小姐手機回饋；025）
 

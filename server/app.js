@@ -83,6 +83,9 @@ function serveFile(res, file) {
   });
 }
 
+/** 正在處理中的冪等請求（同一程序內）：鍵是「發話者 + Idempotency-Key」。 */
+const inFlight = new Map();
+
 async function handleApi(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = decodeURIComponent(url.pathname);
@@ -128,16 +131,26 @@ async function handleApi(req, res) {
     // 查冪等快取必須在身分解析之後 —— 快取鍵綁定發話者，否則猜中一把
     // Idempotency-Key 就能在完全不驗身分的情況下領走別人的回應。
     const actorId = actor ? actor.line_user_id : null;
-    if (req.method === 'POST' && hit.route.idempotent && idemKey) {
-      const cached = await httpLib.idempotencyLookup(idemKey, actorId);
-      if (cached) return httpLib.send(res, 200, cached);
-    }
-
-    const body = req.method === 'POST' ? await httpLib.readJson(req) : {};
-    const query = Object.fromEntries(url.searchParams);
-    const payload = await hit.route.handler({ actor, body, query, params: hit.params, req });
-
-    if (req.method === 'POST' && hit.route.idempotent && idemKey) await httpLib.idempotencyStore(idemKey, payload, actorId);
+    const idem = req.method === 'POST' && hit.route.idempotent && idemKey;
+    const flightKey = idem ? `${actorId || '-'}\u0000${pathname}\u0000${idemKey}` : null;
+    // 2026-12-07（B4）：手機連點兩下，兩個請求幾乎同時到。第一個還沒寫進快取前，
+    // 第二個查不到就會再做一次。同一個人、同一把 key 的請求排隊：等前一個做完再查快取。
+    // 「等完 → 佔位」中間不能有 await，否則兩個請求會同時通過檢查。
+    if (idem) while (inFlight.has(flightKey)) await inFlight.get(flightKey).catch(() => {});
+    const run = (async () => {
+      if (idem) {
+        const cached = await httpLib.idempotencyLookup(idemKey, actorId, pathname);
+        if (cached) return cached;
+      }
+      const body = req.method === 'POST' ? await httpLib.readJson(req) : {};
+      const query = Object.fromEntries(url.searchParams);
+      const payload = await hit.route.handler({ actor, body, query, params: hit.params, req });
+      if (idem) await httpLib.idempotencyStore(idemKey, payload, actorId, pathname);
+      return payload;
+    })();
+    if (idem) inFlight.set(flightKey, run);
+    let payload;
+    try { payload = await run; } finally { if (idem && inFlight.get(flightKey) === run) inFlight.delete(flightKey); }
     return httpLib.send(res, 200, payload);
   } catch (e) {
     // 有明確 status 的是我們自己丟的，訊息本來就是寫給人看的（例如「後台登入

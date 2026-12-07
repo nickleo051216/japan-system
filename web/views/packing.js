@@ -42,14 +42,14 @@ export async function render(root) {
   function shipDialog(o) {
     const reason = h('input', { type: 'text', placeholder: o.paid ? '選填' : '未付款必填，需店主權限' });
     modal(`出貨 ${o.order_id}`, h('div', {},
-      h('div', { class: 'banner warn' }, '未經掃碼核對的出貨會在稽核軌跡標記為 verified_by_scan = false。'),
+      h('div', { class: 'banner warn' }, '沒有掃碼核對的出貨，操作紀錄會標成「手動出貨，沒有掃碼核對」。'),
       h('label', { class: 'field' }, h('span', {}, '覆寫原因'), reason)), [{
       label: '確認出貨', primary: true,
       onClick: async (close) => {
         const r = await POST('/api/v1/orders/ship', { order_id: o.order_id, override_reason: reason.value || null, verified_by_scan: false });
         close();
         toast('已出貨');
-        if (r.notification) modal('出貨通知（雛型不發送 LINE 推播）', h('pre', { style: 'white-space:pre-wrap;margin:0;font:inherit' }, r.notification));
+        if (r.notification) modal('出貨通知（已透過 LINE 傳給客人）', h('pre', { style: 'white-space:pre-wrap;margin:0;font:inherit' }, r.notification));
         load();
       },
     }]);

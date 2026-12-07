@@ -1,4 +1,4 @@
-import { GET, POST, h, nt, toast, fail, modal, session, downloadCsv } from '../app.js';
+import { GET, POST, h, nt, toast, fail, modal, session, downloadCsv, twToday } from '../app.js';
 
 /**
  * 商品資料庫（2026-11-25 照周小姐影片 2）。
@@ -119,7 +119,7 @@ export async function render(root) {
 /** 頁首「↗ 匯出備份」：全部商品（型錄＋喊單）存成 CSV。 */
 export async function exportBackup() {
   const d = await GET('/api/v1/catalog/list');
-  downloadCsv(`heeehababy-products-${new Date().toISOString().slice(0, 10)}.csv`, [
+  downloadCsv(`heeehababy-products-${twToday()}.csv`, [
     { label: '來源', key: 'source_zh' }, { label: '編號', key: 'id' }, { label: '商品', key: 'name' },
     { label: '採購線', get: (r) => r.line || '待分類' }, { label: '款式', key: 'variant' },
     { label: '尺寸', get: (r) => (r.sizes || []).join('/') }, { label: '售價', key: 'price_twd' },

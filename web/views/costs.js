@@ -1,4 +1,4 @@
-import { GET, POST, h, toast, fail, modal, downloadCsv } from '../app.js';
+import { GET, POST, h, toast, fail, modal, downloadCsv, twToday } from '../app.js';
 
 /**
  * 營運成本表（v1.8，022）—— 只有店主看得到。
@@ -109,7 +109,7 @@ function editDialog(r, ctx) {
 /** 頁首「↗ 匯出備份」：全部成本存成 CSV（downloadCsv 會加 UTF-8 BOM、用 CRLF 換行）。 */
 export async function exportBackup() {
   const d = await GET('/api/v1/costs/list');
-  downloadCsv(`heeehababy-costs-${new Date().toISOString().slice(0, 10)}.csv`, [
+  downloadCsv(`heeehababy-costs-${twToday()}.csv`, [
     { label: '日期', key: 'spent_on' }, { label: '類別', key: 'category' }, { label: '幣別', key: 'currency' },
     { label: '金額', key: 'amount' }, { label: '狀態', key: 'status_zh' }, { label: '付給', key: 'payee' },
     { label: '來源', get: (r) => (r.source === 'helper_claim' ? `小幫手請款 ${r.source_id}` : '手動記帳') },

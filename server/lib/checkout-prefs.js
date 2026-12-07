@@ -7,7 +7,8 @@
  *   pickup   取貨方式  { type:"cvs"|"home", … }  —— 跟出貨申請（021，lib/pickup.js）同一套格式。
  *            門市、地址存在 members 原本的 cvs_*／home_addr（結帳、出貨申請本來就讀這裡），
  *            checkout_prefs 只記「預設哪一種」。一份地址，不會兩邊各存一份對不起來。
- *   invoice  發票      { type:"carrier", carrier:"/ABC1234" }｜{ type:"donate", donate_code:"168001" }｜
+ *   invoice  發票      { type:"carrier", carrier:"/ABC1234" }｜{ type:"citizen", citizen_id:"AB12345678901234" }｜
+ *                      { type:"donate", donate_code:"168001" }｜
  *                      { type:"tax", tax_id:"12345678", company:"好好股份有限公司" }
  *            切換類型時沒用到的欄位一律清掉。載具同時寫回 members.carrier（「我的」頁讀那裡）。
  *   note     特殊備註  例如「送禮請勿附價錢」，結帳沒填備註時帶這個。
@@ -17,10 +18,17 @@
  */
 const db = require('./db');
 const pk = require('./pickup');
+const schema = require('./schema');
 
 const PAYWAYS = { bank: '匯款', atm: 'ATM 轉帳', credit: '信用卡' };
 const INTEGRATION_STATUS = 'not_connected';
-const bad = (code, message) => Object.assign(new Error(message), { code, status: 400 });
+const bad = (code, message, details) => Object.assign(new Error(message), { code, status: 400, ...(details ? { details } : {}) });
+
+// 2026-12-07（B3）：手機條碼、自然人憑證格式不對 → 400 INVOICE_INCOMPLETE
+const CARRIER_RE = /^\/[0-9A-Z.+-]{7}$/;
+const CITIZEN_RE = /^[A-Z]{2}\d{14}$/;
+const CARRIER_MSG = '手機條碼是「/」開頭再加 7 碼（英文大寫、數字或 . + -）';
+const CITIZEN_MSG = '自然人憑證條碼是 2 個英文大寫加 14 碼數字';
 const clip = (v, max) => (v === undefined || v === null ? null : String(v).trim().slice(0, max) || null);
 const missing = (e) => e && (e.code === '42P01' || e.code === '42703');
 
@@ -33,12 +41,17 @@ function parseRaw(v) {
 /** 發票：驗證並只留這種類型用得到的欄位。 */
 function invoice(input) {
   if (input === null) return null;
-  if (typeof input !== 'object' || Array.isArray(input)) throw bad('BAD_INVOICE', 'invoice 要是 { type: "carrier" | "donate" | "tax", … }');
+  if (typeof input !== 'object' || Array.isArray(input)) throw bad('BAD_INVOICE', 'invoice 要是 { type: "carrier" | "citizen" | "donate" | "tax", … }');
   const type = String(input.type || '');
   if (type === 'carrier') {
     const carrier = String(input.carrier || '').trim().toUpperCase();
-    if (!/^\/[0-9A-Z.+-]{7}$/.test(carrier)) throw bad('BAD_CARRIER', '手機載具是「/」開頭再加 7 碼（英文大寫、數字或 . + -）');
+    if (!CARRIER_RE.test(carrier)) throw bad('INVOICE_INCOMPLETE', CARRIER_MSG, { missing: ['carrier'] });
     return { type, carrier };
+  }
+  if (type === 'citizen') {
+    const id = String(input.citizen_id || '').trim().toUpperCase();
+    if (!CITIZEN_RE.test(id)) throw bad('INVOICE_INCOMPLETE', CITIZEN_MSG, { missing: ['citizen_id'] });
+    return { type, citizen_id: id };
   }
   if (type === 'donate') {
     const code = String(input.donate_code || '').trim();
@@ -52,7 +65,7 @@ function invoice(input) {
     if (!company) throw bad('BAD_COMPANY', '開統編要填公司名稱（發票抬頭）');
     return { type, tax_id: id, company };
   }
-  throw bad('BAD_INVOICE', '發票類型只能是手機載具（carrier）、捐贈（donate）或統編（tax）');
+  throw bad('BAD_INVOICE', '發票類型只能是手機條碼（carrier）、自然人憑證（citizen）、捐贈（donate）或統編（tax）');
 }
 
 /** 給畫面的形狀：pickup 照會員資料補齊（跟出貨申請 pk.resolve 同一套）。 */
@@ -103,6 +116,11 @@ async function save(member, body) {
     } else {
       const r = pk.resolve(member, body.pickup);   // BAD_PICKUP／PICKUP_INCOMPLETE
       next.pickup_type = r.type;
+      // 2026-12-07（B3）：宅配的收件人、手機也寫回會員資料，下次只帶 { type:"home" } 也齊
+      if (r.type === 'home') {
+        if (body.pickup.phone) memberSets.phone = r.phone;
+        if (body.pickup.recipient && (await schema.hasColumn('members', 'recipient_name'))) memberSets.recipient_name = r.recipient;
+      }
       if (!r.from_default) {
         if (r.type === 'home') memberSets.home_addr = r.addr;
         else Object.assign(memberSets, { cvs_brand: r.brand, cvs_store_id: r.store_id, cvs_store_name: r.store_name, cvs_addr: r.addr });
@@ -127,7 +145,7 @@ function forOwner(member) {
   const s = shape(member);
   if (!s.payway && !s.pickup && !s.invoice && !s.note) return null;
   const inv = s.invoice;
-  const invText = !inv ? null : inv.type === 'carrier' ? `手機載具 ${inv.carrier}` : inv.type === 'donate' ? `捐贈 ${inv.donate_code}` : `統編 ${inv.tax_id} ${inv.company}`;
+  const invText = !inv ? null : inv.type === 'carrier' ? `手機載具 ${inv.carrier}` : inv.type === 'citizen' ? `自然人憑證 ${inv.citizen_id}` : inv.type === 'donate' ? `捐贈 ${inv.donate_code}` : `統編 ${inv.tax_id} ${inv.company}`;
   return { ...s, summary: [s.payway_zh, s.pickup && s.pickup.text, invText, s.note ? `備註：${s.note}` : null].filter(Boolean).join('｜') };
 }
 
@@ -141,4 +159,4 @@ function fill(member, body) {
   };
 }
 
-module.exports = { shape, save, forOwner, fill, invoice, PAYWAYS, INTEGRATION_STATUS };
+module.exports = { shape, save, forOwner, fill, invoice, PAYWAYS, INTEGRATION_STATUS, CARRIER_RE, CITIZEN_RE, CARRIER_MSG, CITIZEN_MSG };

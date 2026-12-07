@@ -30,7 +30,8 @@ export async function render(root) {
   async function verify(code) {
     try {
       const r = await POST('/api/v1/scan/verify', { code });
-      last = { ...r, code };
+      // 2026-12-07（B4）：每掃一次給一把新的 key；同一次掃描按兩下「確認出貨」用同一把，不會出貨兩次
+      last = { ...r, code, commitKey: crypto.randomUUID() };
       paint(r);
       addHistory(r);
     } catch (e) { fail(e); }
@@ -74,9 +75,13 @@ export async function render(root) {
     keepFocus();
   }
 
+  let committing = false;
   async function commit(reason) {
+    if (committing) return;
+    committing = true;
+    detail.querySelectorAll('button').forEach((b) => { b.disabled = true; });
     try {
-      const r = await POST('/api/v1/scan/commit', { code: last.code, override_reason: reason || null });
+      const r = await POST('/api/v1/scan/commit', { code: last.code, override_reason: reason || null }, { idempotencyKey: last.commitKey });
       toast(`${r.order_id} 已出貨` + (r.override_reason ? '（覆寫）' : ''));
       light.className = 'scan-light green';
       light.innerHTML = '';
@@ -85,7 +90,8 @@ export async function render(root) {
       detail.append(h('pre', { style: 'white-space:pre-wrap;margin:0;font:inherit;background:#fafaf8;border:1px solid var(--line);border-radius:9px;padding:12px' }, r.notification));
       addHistory({ level: 'green', code: 'SHIPPED', message: '已出貨' + (reason ? '（覆寫）' : ''), order_id: r.order_id });
       keepFocus();
-    } catch (e) { fail(e); }
+    } catch (e) { fail(e); detail.querySelectorAll('button').forEach((b) => { b.disabled = false; }); }
+    finally { committing = false; }
   }
 
   function addHistory(r) {

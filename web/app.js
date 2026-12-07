@@ -79,10 +79,24 @@ export function modal(title, bodyNode, actions = []) {
       h('button', { class: 'btn ghost sm', onClick: close }, '✕')),
     h('div', { class: 'card-body' }, bodyNode),
     actions.length ? h('div', { class: 'card-head', style: 'border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end' },
-      ...actions.map((a) => h('button', {
-        class: 'btn ' + (a.primary ? 'primary' : ''),
-        onClick: async () => { try { await a.onClick(close); } catch (e) { fail(e); } },
-      }, a.label))) : null);
+      ...actions.map((a) => {
+        // 2026-12-07（B4）：送出期間按鈕反灰，連點不會送兩次。
+        // 同一個視窗的同一顆鈕用同一把 Idempotency-Key（onClick 的第二個參數 { key }）：
+        // 網路斷掉重按，後端認得是同一次操作，不會多建一筆。成功後視窗關掉，下次打開是新的 key。
+        const key = crypto.randomUUID();
+        const btn = h('button', {
+          class: 'btn ' + (a.primary ? 'primary' : ''),
+          onClick: async () => {
+            if (btn.disabled) return;
+            btn.disabled = true;
+            const label = btn.textContent;
+            if (a.primary) btn.textContent = '處理中…';
+            try { await a.onClick(close, { key }); } catch (e) { fail(e); }
+            finally { btn.disabled = false; btn.textContent = label; }
+          },
+        }, a.label);
+        return btn;
+      })) : null);
   host.innerHTML = '';
   host.append(sheet);
   host.hidden = false;
@@ -236,8 +250,22 @@ function pageHead(r, mod, ctx) {
 }
 
 /** 把資料存成 CSV 下載（Excel 打得開：加 BOM，避免中文亂碼）。檔名用英文：中文檔名在部分瀏覽器會變成「download」。 */
+/**
+ * 2026-12-07（B5）：CSV 裡的時間一律換成台灣時間，寫成「2026-12-07 17:02:00+08:00」。
+ * 資料庫存的是 UTC（2026-12-07T09:02:00.000Z），直接匯出會差 8 小時。
+ */
+const ISO_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
+export function twTime(v) {
+  const d = v instanceof Date ? v : new Date(v);
+  if (Number.isNaN(d.getTime())) return String(v);
+  const t = new Date(d.getTime() + 8 * 3600e3).toISOString();   // 台灣沒有日光節約，固定 +8
+  return `${t.slice(0, 10)} ${t.slice(11, 19)}+08:00`;
+}
+export const twToday = () => twTime(new Date()).slice(0, 10);
+
 export function downloadCsv(filename, cols, rows) {
-  const cell = (v) => {
+  const cell = (v0) => {
+    const v = v0 instanceof Date || (typeof v0 === 'string' && ISO_TS.test(v0)) ? twTime(v0) : v0;
     const t = v == null ? '' : String(v);
     return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
   };
