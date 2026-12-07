@@ -2868,7 +2868,9 @@ const login = async (id) =>
     section('2026-12-07 上線前必修 B4：重複送出（Idempotency-Key、連點、掃標籤 10 秒內重掃）');
     const BB = (m, u, key, body) => api(m, u, { token: buyer, idem: key, body });
     const w1 = (await BB('POST', '/api/v1/wishes/create', 'b4-wish-create', { src: 'text', item_name: 'B4 許願 重複送出測試', quantity: 1 })).json.data;
-    const wallWish = (await B('GET', '/api/v1/wishes/board')).json.data.find((x) => !x.mine && !x.voted);
+    const ww = (await api('POST', '/api/v1/wishes/create', { token: buyer2, body: { src: 'text', item_name: 'B4 許願牆 +1 測試', quantity: 1, public: true } })).json.data;
+    await api('POST', '/api/v1/wishes/wall', { token: owner, body: { wish_id: ww.wish_id, status: 'public' } });
+    const wallWish = (await B('GET', '/api/v1/wishes/board')).json.data.find((x) => x.wish_id === ww.wish_id);
     const p1 = await BB('POST', '/api/v1/wishes/plus', 'b4-plus-1', { wish_id: wallWish.wish_id });
     const p2 = await BB('POST', '/api/v1/wishes/plus', 'b4-plus-1', { wish_id: wallWish.wish_id });
     check('/wishes/plus 同一把 key 送兩次 → 回同一個結果（票數只加一次）', p1.status === 200 && p1.json.ok && JSON.stringify(p1.json) === JSON.stringify(p2.json)
