@@ -348,7 +348,8 @@ async function listingCard(ctx, info, batchNameInput) {
   const paintHint = (r) => {
     const reading = r.d.ocr === 'reading';
     r.hint.textContent = reading ? (tick % 2 ? '正在讀取台幣售價…' : '正在辨識照片…')
-      : !r.price.value ? '未辨識到單一台幣售價，請填寫' : '請確認商品名稱，可直接修改';
+      : !r.price.value ? '未辨識到單一台幣售價，請填寫'
+        : r.d.name_from_ai && r.name.value === r.d.name ? 'AI 建議的商品名稱，請確認' : '請確認商品名稱，可直接修改';
     r.hint.className = 'tiny ' + (reading ? 'muted' : !r.price.value ? 'warn-ink' : 'muted');
   };
   const refreshBtn = () => {

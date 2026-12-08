@@ -958,11 +958,11 @@ const login = async (id) =>
     const res = async (b) => (await api('POST', '/api/v1/ocr/result', { headers: MK, body: b })).json.data;
     const r1 = await res({ listing_id: a1.draft_id, name: '小花刺繡圍兜', price_twd: 390, ai_confidence: 'high' });
     const r2 = await res({ listing_id: a2.draft_id, name: '溫柔小花紗布巾', jpy_taxed: 1639, ai_confidence: 'medium' });
-    const r3 = await res({ listing_id: a3.draft_id, name: 'AI 的名字', price_twd: 500, ai_confidence: 'high' });
+    const r3 = await res({ listing_id: a3.draft_id, name: 'AI 的名字', ai_confidence: 'high' });
     check('讀到台幣 $390 → 品名、售價都填好', r1.applied && r1.draft.name === '小花刺繡圍兜' && r1.draft.price_twd === 390 && /請確認/.test(r1.draft.hint), r1);
     check('照片上只有日幣 → 用價目表換成台幣', r2.draft.price_twd > 0 && r2.draft.jpy_taxed === 1639, r2.draft);
-    check('店主已經改過的 → AI 結果不蓋掉', r3.applied === false && r3.draft.name === '店主先打的名字' && r3.draft.price_twd === null
-      && /未辨識到單一台幣售價/.test(r3.draft.hint), r3);
+    check('2026-12-08 先改品名 → AI 回結果 → 品名不被覆蓋（AI 沒讀到價錢，價錢照樣空著）', r3.applied === false && r3.draft.name === '店主先打的名字' && r3.draft.price_twd === null
+      && r3.draft.name_from_ai === false && /未辨識到單一台幣售價/.test(r3.draft.hint), r3);
     const nopub = await api('POST', '/api/v1/listings/publish', { token: owner, body: { items: [{ draft_id: a1.draft_id }, { draft_id: a3.draft_id }] } });
     check('有一件還沒台幣售價 → BAD_PRICE，一件都不刊登', nopub.json.error?.code === 'BAD_PRICE'
       && (await api('GET', '/api/v1/listings/drafts', { token: owner })).json.data.filter((d) => [a1, a3].some((x) => x.draft_id === d.draft_id)).length === 2, nopub.json);
@@ -976,6 +976,32 @@ const login = async (id) =>
     check('刊登後草稿清單清空', !(await api('GET', '/api/v1/listings/drafts', { token: owner })).json.data.some((d) => [a1, a2, a3].some((x) => x.draft_id === d.draft_id)));
     const again = await api('POST', '/api/v1/listings/publish', { token: owner, body: { items: [{ draft_id: a1.draft_id }] } });
     check('同一張不能刊登兩次 → ALREADY_POSTED', again.json.error?.code === 'ALREADY_POSTED', again.json);
+    // 2026-12-08 周小姐回報：先打了價錢，AI 的品名就一直沒填進去
+    const sqlq = async (q, args = []) => {
+      const { Client } = require('pg');
+      const c = new Client({ connectionString: databaseUrl }); await c.connect();
+      try { return (await c.query(q, args)).rows; } finally { await c.end(); }
+    };
+    const a5 = (await up({ data: jpgL })).json.data;
+    await api('POST', '/api/v1/listings/update', { token: owner, body: { draft_id: a5.draft_id, price_twd: 680 } });
+    await api('POST', '/api/v1/ocr/pending', { headers: MK, body: { limit: 50, include_listings: true } });
+    const r5 = await res({ listing_id: a5.draft_id, name: '黃色條紋床包被套組', price_twd: 999, ai_confidence: 'high' });
+    check('先改價格 → AI 回結果 → 品名有填、價格沒被覆蓋', r5.applied === true && JSON.stringify(r5.applied_fields) === '["name"]'
+      && r5.draft.name === '黃色條紋床包被套組' && r5.draft.price_twd === 680 && /價錢/.test(r5.reason), r5);
+    // 正式庫已經卡住的草稿（舊邏輯：edited、name 空、ai_name 有值）：不用重新辨識，打開就看得到 AI 的品名
+    const a6 = (await up({ data: jpgL })).json.data;
+    await sqlq("UPDATE listing_drafts SET edited = true, price_twd = 520, ai_name = '藍色小熊連身衣', ocr_done_at = now() WHERE draft_id = $1", [a6.draft_id]);
+    const d6 = (await api('GET', '/api/v1/listings/drafts', { token: owner })).json.data.find((d) => d.draft_id === a6.draft_id);
+    check('舊草稿：name 空、ai_name 有值 → 清單直接帶 AI 品名，標 name_from_ai（「AI 建議，請確認」）', d6 && d6.name === '藍色小熊連身衣' && d6.name_from_ai === true
+      && /AI 建議/.test(d6.hint) && d6.price_twd === 520, d6);
+    check('（資料庫裡的 name 沒有被改）', (await sqlq('SELECT name FROM listing_drafts WHERE draft_id = $1', [a6.draft_id]))[0].name === null);
+    const a7 = (await up({ data: jpgL })).json.data;
+    await api('POST', '/api/v1/listings/update', { token: owner, body: { draft_id: a7.draft_id, price_twd: 300 } });
+    const noName = await api('POST', '/api/v1/listings/publish', { token: owner, body: { items: [{ draft_id: a6.draft_id }, { draft_id: a7.draft_id }] } });
+    check('刊登時品名和 AI 品名都空 → 擋下，回「第 2 張還沒有商品名稱」', noName.json.error?.code === 'BAD_NAME' && /第 2 張還沒有商品名稱/.test(noName.json.error.message), noName.json);
+    const pub6 = await api('POST', '/api/v1/listings/publish', { token: owner, body: { items: [{ draft_id: a6.draft_id }] } });
+    check('沒帶品名 → 刊登用 AI 的品名', pub6.status === 200 && pub6.json.data.broadcasts[0].name === '藍色小熊連身衣' && pub6.json.data.broadcasts[0].price_twd === 520, pub6.json);
+    await api('POST', '/api/v1/listings/remove', { token: owner, body: { draft_id: a7.draft_id } });
     const a4 = (await up({ data: jpgL })).json.data;
     await api('POST', '/api/v1/listings/remove', { token: owner, body: { draft_id: a4.draft_id } });
     check('移除的照片不在清單，也不會再送去辨識', !(await api('GET', '/api/v1/listings/drafts', { token: owner })).json.data.some((d) => d.draft_id === a4.draft_id)
