@@ -85,6 +85,11 @@ const cartShape = (r) => ({
   note: r.note || '', file_name: r.file_name || null, image_url: r.image_url || null,
   size: r.size || null,   // v1.6：喊單選的尺寸
   created_at: r.created_at,
+  // 2026-12-20（027）：確認過（已經送到小幫手的採買清單）就鎖定，客人不能自己移除或修改，要「申請取消」。
+  // 027 還沒跑時沒有 cancel_status 欄 → 不鎖定（照舊可以移除）。
+  locked: 'cancel_status' in r && r.status === 'confirmed',
+  cancel_status: r.cancel_status === 'requested' || r.cancel_status === 'rejected' ? r.cancel_status : null,
+  cancel_note: r.cancel_status === 'rejected' ? (r.cancel_note || null) : null,
   // 合約 v1.2 #2：前台每 4 秒輪詢等辨識結果，這個旗標讓它不必自己拼湊判斷式。
   // 非拍照來源一律 true —— 沒有什麼好等的。2026-11-26 起超過 15 分鐘也算結束（ocr_status = failed）。
   ocr_done: ocrState(r) !== 'pending',

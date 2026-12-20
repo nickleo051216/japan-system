@@ -29,12 +29,12 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 | 401 | 未登入／token 失效 | `UNAUTHENTICATED` |
 | 403 | 無權限 | `SUSPENDED`（棄單達上限，預設 1 次）`FORBIDDEN` |
 | 404 | 找不到 | `NOT_FOUND` `CART_NOT_FOUND` `ORDER_NOT_FOUND` `STATEMENT_NOT_FOUND` |
-| 409 | 業務規則不允許 | `SOLD_OUT` `DEADLINE_PASSED` `NOT_EDITABLE` `NOT_CONFIRMED` `NOT_QUOTED` `NOT_SPLITTABLE` `ILLEGAL_TRANSITION` `ALREADY_PAID` `NICKNAME_TAKEN` |
+| 409 | 業務規則不允許 | `SOLD_OUT` `DEADLINE_PASSED` `NOT_EDITABLE` `NOT_CONFIRMED` `NOT_QUOTED` `NOT_SPLITTABLE` `ILLEGAL_TRANSITION` `ALREADY_PAID` `NICKNAME_TAKEN` `CART_LOCKED` `NOT_LOCKED` `CANCEL_REJECTED` |
 | 5xx | 伺服器錯誤 | `INTERNAL`（前台只對 5xx 與網路錯誤自動重試） |
 
 ---
 
-## 2. 端點一覽（44 個）
+## 2. 端點一覽（45 個）
 
 | # | 方法 | 路徑 | 用途 | 備註 |
 |---|---|---|---|---|
@@ -86,6 +86,7 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 | 41 | POST | `/statements/early` | 提前結帳：現在就開一張對帳單（v1.8） | statements, orders |
 | 42 | GET | `/me/checkout-prefs` | 我的結帳偏好（v1.8） | members.checkout_prefs |
 | 43 | POST | `/me/checkout-prefs` | 改結帳偏好（v1.8） | members.checkout_prefs |
+| 44 | POST | `/cart/cancel-request` | 已鎖定的品項申請取消（v2.3，027） | cart_items |
 
 所有端點**只回傳該 `line_user_id` 自己的資料**，不能透過參數查別人的。
 
@@ -98,8 +99,10 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 { "cart_id": "C-…", "source": "text|image|broadcast|wish|reorder", "ref": "BC-0913-002 | ocr_temp_… | W-104 | null",
   "name": "Pigeon 奶瓶", "name_ja": "", "jpy_taxed": 1000, "price_twd": 400, "qty": 2,
   "ai_confidence": "high|medium|low", "status": "pending|confirmed",
-  "note": "", "file_name": null, "image_url": null, "created_at": "…" }
+  "note": "", "file_name": null, "image_url": null, "created_at": "…",
+  "locked": false, "cancel_status": null, "cancel_note": null }
 ```
+- v2.3（027）：`locked` = 已確認（已經送到小幫手的採買清單），客人不能自己移除或修改，要申請取消。`cancel_status`：`null`｜`requested`（等店主處理）｜`rejected`（店主拒絕，`cancel_note` 是店主寫的原因）。店主同意的品項直接從購物車消失（status 變 removed）。
 - `price_twd` 由後端依 `price_table` 級距換算；`jpy_taxed` 為 `null` 或超出級距時為 `null`（待現場報價）
 - `source=broadcast` 建立時即為 `confirmed`；其餘建立時為 `pending`
 
@@ -213,6 +216,14 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 
 ### 10. `POST /cart/remove`
 請求 `{ cart_id }` → 回 `{ cart_id, shout_drops, drops_limit, shout_suspended }`
+- **v2.3（027）**：`locked: true`（已確認）的品項 → `409 CART_LOCKED`「已送給小幫手採買，要取消請按『申請取消』」。`/cart/update`、`/cart/set-qty` 一樣擋（喊單改內容照舊先回 `NOT_EDITABLE`）。只有還沒確認的品項可以自己移除。
+- 喊單一喊就是確認過，所以喊單也要申請取消；店主同意時餘量回補、照舊算一次棄單。
+
+### 10b. `POST /cart/cancel-request`（v2.3，027）
+請求 `{ cart_id, reason? }`（帶 Idempotency-Key；`reason` 最多 200 字）→ 回更新後的 CartItem（`cancel_status: "requested"`）
+- 還沒確認的品項 → `409 NOT_LOCKED`（直接 `/cart/remove` 就好）；已經在等處理的再送一次 → 回目前的 CartItem；店主拒絕過的 → `409 CANCEL_REJECTED`「店家已決定不取消，有問題請私訊店家」（不能再申請）。前台的 Idempotency-Key 用 `cancel:<cart_id>`。
+- 通知店主（後台站內通知＋LINE）。店主同意 → 品項移除、LINE 通知客人（`path=cart`）；拒絕 → `cancel_status: "rejected"`、`cancel_note`、LINE 通知客人。
+- 027 還沒在正式庫跑時：`locked` 一律 `false`（照舊可以自己移除），這支回 `503 NOT_READY`。
 - 喊單品項：餘量回補 ＋ `members.shout_drops + 1`（同一交易）
 - 取消喊單前，前台可以提醒客人「取消後會暫停喊單資格」（`shout_drops + 1 >= drops_limit` 時）
 
@@ -243,7 +254,9 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
     - `broadcast_send_id`：店家把這則開成喊單時的喊單編號，沒有就 `null`
 
 ### 15. `POST /wishes/to-cart`
-請求 `{ wish_id }` → 回 `{ wish, cart_item }`；非「已報價」→ `409 NOT_QUOTED`；許願改為「已下單」
+請求 `{ wish_id, qty? }` → 回 `{ wish, cart_item }`；非「已報價」→ `409 NOT_QUOTED`；許願改為「已下單」
+- v2.3：`qty` 1～99（沒帶用許願時填的數量），不在範圍 → `400 BAD_QTY`。加進購物車的品項是已確認（`locked: true`）。
+- v2.3：同一個許願已經有**還沒確認**的購物車品項 → 合併數量（上限 99），不新增，回應 `merged: true`；那筆已經鎖定 → 另外新增一筆（`merged: false`）。已下單的許願（有報價）也可以再加。
 
 ### 27. `GET /wishes/board?sort=hot|new`（v1.5 許願牆）
 回店家審核通過（`public`）的許願，最多 100 則。`hot`（預設）依想要人數排，`new` 依上牆時間排。
@@ -447,6 +460,17 @@ BASE=https://<部署網址>/api/v1 node scripts/buyer-contract.test.js
 **47/47 通過 = 前台可直接接上。**
 
 ---
+
+## 4.3 v2.3 第 2 輪（2026-12-20，上傳鎖定＋許願池改版；027）
+
+| # | 變更 | 端點 |
+|---|---|---|
+| 1 | **確認後鎖定**：CartItem 多 `locked`、`cancel_status`、`cancel_note`。已確認的品項（所有來源）移除／修改 → `409 CART_LOCKED` | 4、8、9、10 |
+| 2 | **新端點 `POST /cart/cancel-request`**：申請取消，店主同意或拒絕後 LINE 通知 | 10b |
+| 3 | **`GET /wishes/list` 三個分頁**：每一筆多 `tab`（`opened` 已開團｜`buying` 待採購｜`unavailable` 暫時找不到）、`tab_zh`、`name`、`image_url`、`want_count`（含自己）、`price_twd`（報價或喊單價，沒有是 null）、`can_order`。支援 `?q=`（品名、日文名、品牌、備註）、`?sort=want|new`（預設 new）。**已經下單但還沒買到的許願也會列出來**（`tab: buying`、`can_order: false`），以前已下單的一律不列 | 13 |
+| 4 | `POST /wishes/to-cart` 可以帶 `qty`（1～99） | 15 |
+
+分頁規則：`已報價` 或已開喊單 → `opened`；`待處理`（尋找中）或已下單還沒買到 → `buying`；`現場缺貨`、`保留下團` → `unavailable`。`can_order`：已報價，或喊單還開著（有剩、沒截止）。
 
 ## 4.4 v2.2 上線前必修（2026-12-07，三方盤點 B1～B4；026）
 

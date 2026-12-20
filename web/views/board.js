@@ -26,6 +26,8 @@ const FILTERS = [
   { key: 'issue', label: '缺貨・部分', test: (r) => r.state === 'out_of_stock' || r.state === 'partial' },
   // 不是採買列：切到這個 chip 時底下換成客人購物車（依客人分組）。
   { key: 'carts', label: '🛒 客人購物車', carts: true, test: () => false },
+  // 2026-12-20：客人確認過的品項想取消，店主同意或拒絕（只有店主看得到）
+  { key: 'cancel', label: '🙋 取消申請', cancel: true, test: () => false },
 ];
 
 export async function render(root, ctx) {
@@ -39,16 +41,18 @@ export async function render(root, ctx) {
   let rows = [];
   let batch = '';
   let carts = null;   // 客人購物車清單（看不到的角色就是 null，chip 不顯示）
+  let cancels = null;   // 取消申請（店主才有；027 還沒跑就是空的）
   const cartState = { stage: '', photoOnly: null };   // 客人購物車裡選的篩選（自動更新後保留）
   const canCarts = session.can('order.read');
 
   ctx.onRefresh(() => load());   // 2026-12-04 自動更新：保留篩選 chip
   async function load() {
-    const [d, c] = await Promise.all([
+    const [d, c, cc] = await Promise.all([
       GET('/api/v1/procurement/board' + (ctx.query.batch ? `?batch=${encodeURIComponent(ctx.query.batch)}` : '')),
       canCarts ? loadCarts().catch(() => null) : null,
+      isOwner ? GET('/api/v1/cart-cancels/list').catch(() => null) : null,
     ]);
-    rows = d.rows; batch = d.batch; carts = c;
+    rows = d.rows; batch = d.batch; carts = c; cancels = cc;
     draw();
   }
   const cartCount = () => (carts ? carts.items.length : 0);
@@ -67,11 +71,18 @@ export async function render(root, ctx) {
     search.addEventListener('input', () => { q = search.value.trim(); drawList(); });
     wrap.append(h('button', { class: 'btn primary', type: 'button', style: 'width:100%;margin:12px 0 0', onClick: scanDialog }, '📷 掃標籤・補登漏喊商品'));
     wrap.append(h('div', { class: 'lc-tools' },
-      h('div', { class: 'chips' }, ...FILTERS.filter((f) => !f.carts || carts).map((f) => h('button', {
-        type: 'button', class: 'chip' + (f.key === filter ? ' on' : '') + (f.carts ? ' cart-chip' : ''), onClick: () => { filter = f.key; draw(); },
-      }, f.label, ' ', h('b', {}, String(f.carts ? cartCount() : rows.filter(f.test).length))))),
-      filter === 'carts' ? null : search,
+      h('div', { class: 'chips' }, ...FILTERS.filter((f) => (!f.carts || carts) && (!f.cancel || (cancels && cancels.length))).map((f) => h('button', {
+        type: 'button', class: 'chip' + (f.key === filter ? ' on' : '') + (f.carts || f.cancel ? ' cart-chip' : ''), onClick: () => { filter = f.key; draw(); },
+      }, f.label, ' ', h('b', {}, String(f.carts ? cartCount() : f.cancel ? cancels.length : rows.filter(f.test).length))))),
+      filter === 'carts' || filter === 'cancel' ? null : search,
       h('button', { class: 'btn sm', type: 'button', onClick: () => load().catch(fail) }, '↻ 更新清單')));
+    if (filter === 'cancel') {
+      const box = h('div', { class: 'lc-grid' });
+      wrap.append(box);
+      if (!cancels || !cancels.length) box.append(h('div', { class: 'card', style: 'grid-column:1/-1' }, h('div', { class: 'empty' }, '目前沒有取消申請')));
+      for (const r of cancels || []) box.append(cancelCard(r));
+      return;
+    }
     if (filter === 'carts' && carts) {
       const panel = h('div', {});
       wrap.append(panel);
@@ -142,6 +153,32 @@ export async function render(root, ctx) {
         showCost && r.unit_cost_twd != null ? h('div', { class: 'tiny' }, `實付 ${jpy(r.unit_cost_jpy)} → 成本 ${nt(r.unit_cost_twd)}　`,
           h('span', { class: 'tag ' + (r.margin_pct >= 20 ? 'green' : 'red') }, `毛利 ${pct(r.margin_pct)}`)) : null,
         acts, more.children.length ? more : null));
+  }
+
+  /** 取消申請（2026-12-20）：同意 → 品項移除、通知客人；拒絕 → 可以寫原因、通知客人。 */
+  function cancelCard(r) {
+    const decide = (action, note) => POST('/api/v1/cart-cancels/decide', { cart_id: r.cart_id, action, note: note || null });
+    return h('div', { class: 'lc-card' },
+      h('div', { class: 'lc-photo' }, r.image_url ? h('img', { src: r.image_url, alt: r.name, loading: 'lazy' }) : null,
+        h('span', { class: 'tag amber' }, '申請取消')),
+      h('div', { class: 'lc-body' },
+        h('div', { class: 'lc-name' }, r.name, h('span', { class: 'tiny muted' }, `　×${r.qty}`)),
+        h('div', { class: 'tiny muted' }, `${r.nickname}${r.member_no ? `（${r.member_no}）` : ''}・${r.source_zh}${r.subtotal_twd != null ? `・${nt(r.subtotal_twd)}` : ''}`),
+        h('div', { class: 'tiny' }, '原因：' + (r.reason || '（沒寫）')),
+        r.bought ? h('div', { class: 'banner warn', style: 'margin-top:8px' }, r.bought_hint) : null,
+        h('div', { class: 'row', style: 'gap:8px;margin-top:10px' },
+          h('button', { class: 'btn primary sm', type: 'button', onClick: () => modal('同意取消？', h('p', { class: 'small', style: 'margin:0' },
+            `「${r.name}」×${r.qty} 會從 ${r.nickname} 的購物車移除，並 LINE 通知客人。`, r.bought ? h('br') : null, r.bought ? r.bought_hint : null), [
+            { label: '取消', onClick: (close) => close() },
+            { label: '同意取消', primary: true, onClick: async (close) => { await decide('approve'); close(); toast('已同意，已通知客人'); load(); } },
+          ]) }, '同意'),
+          h('button', { class: 'btn ghost sm', type: 'button', onClick: () => {
+            const note = h('input', { type: 'text', maxlength: '200', placeholder: '例：已經買了，沒辦法取消' });
+            modal('拒絕取消', h('label', { class: 'field' }, h('span', {}, '原因（會傳給客人，選填）'), note), [
+              { label: '取消', onClick: (close) => close() },
+              { label: '拒絕', primary: true, onClick: async (close) => { await decide('reject', note.value.trim()); close(); toast('已拒絕，已通知客人'); load(); } },
+            ]);
+          } }, '拒絕'))));
   }
 
   async function report(r, qty) {

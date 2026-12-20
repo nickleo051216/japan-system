@@ -86,6 +86,13 @@ get('/api/v1/dashboard/summary', async ({ actor, query }) => {
     const sr = Number((await db.one("SELECT count(*) AS n FROM ship_requests WHERE status = 'pending'")).n);
     if (sr) todo.push({ urgency: 2, kind: 'ship_request', title: `${sr} 筆出貨申請等你審核`, body: '客人申請併單或拆單', link: '#/ship-requests' });
   } catch { /* 014 還沒跑 */ }
+  // 取消申請（027）：只有店主能處理，所以只放進店主的「今天要處理」
+  if (actor && actor.role === 'owner') {
+    try {
+      const cc = Number((await db.one("SELECT count(*) AS n FROM cart_items WHERE cancel_status = 'requested' AND status = 'confirmed'")).n);
+      if (cc) todo.push({ urgency: 1, kind: 'cart_cancel', title: `${cc} 筆取消申請等你處理`, body: '客人確認過的品項想取消（已在採買清單上）', link: '#/board?f=cancel' });
+    } catch { /* 027 還沒跑 */ }
+  }
   // 自動結算的燈號：被擋下來或太久沒檢查就放進「今天要處理」（店主才看得到）。
   let autoStatement = null;
   if (auth.can(actor, 'payment.reconcile')) {
