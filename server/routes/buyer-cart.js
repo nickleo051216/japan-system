@@ -754,17 +754,23 @@ post('/api/v1/ocr/result', async ({ body, req }) => {
   const jpy = body.jpy_taxed === undefined || body.jpy_taxed === null || body.jpy_taxed === ''
     ? null : Number(body.jpy_taxed);
   if (jpy !== null && (!Number.isFinite(jpy) || jpy <= 0)) throw err('BAD_QTY', '日幣金額不正確');
+  // 2026-12-20：照片上貼的是台幣價格標（$350）→ n8n 送 price_twd。直接當售價，不換算，日幣留空。
+  // 以前一律當日幣，「$350」被讀成「税込 ¥350」再換算成 NT$180。
+  const twdIn = body.price_twd === undefined || body.price_twd === null || body.price_twd === '' ? null : Number(body.price_twd);
+  const twd = twdIn !== null && Number.isFinite(twdIn) && twdIn > 0 && twdIn < 1000000 ? Math.round(twdIn) : null;
   const confidence = ['high', 'medium', 'low'].includes(body.ai_confidence) ? body.ai_confidence : 'medium';
 
-  // 售價一律後端查表換算。n8n 送來的 price_twd 不採信 —— 價格只有一個來源。
+  // 售價：讀到台幣就用台幣；只讀到日幣就後端查表換算；兩個都沒有就留空。
   // 回寫過就離開佇列（次數直接記滿）：AI 說「認不出來」也是一個答案，
   // 再送去辨識只會花錢得到同一句話，前台也會一直停在「辨識中」。
+  const jpyOut = twd !== null ? null : jpy;
+  const priceOut = twd !== null ? twd : await price.twdOf(jpy);
   await db.run(
     `UPDATE cart_items SET name = ?, name_ja = ?, jpy_taxed = ?, price_twd = ?,
                            ai_confidence = ?, note = ?, ocr_attempts = GREATEST(ocr_attempts, ?)
       WHERE cart_id = ?`,
-    name, body.name_ja || row.name_ja, jpy, await price.twdOf(jpy), confidence,
-    jpy === null ? '無法辨識金額，請自行填寫' : null, OCR_MAX_ATTEMPTS, cartId);
+    name, body.name_ja || row.name_ja, jpyOut, priceOut, confidence,
+    priceOut === null ? '無法辨識金額，請自行填寫' : null, OCR_MAX_ATTEMPTS, cartId);
   return ok({ cart_id: cartId, applied: true,
     cart_item: await shapeOne(await db.one('SELECT * FROM cart_items WHERE cart_id = ?', cartId)) });
 }, { idempotent: false });
