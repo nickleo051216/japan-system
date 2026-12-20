@@ -29,7 +29,7 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 | 401 | 未登入／token 失效 | `UNAUTHENTICATED` |
 | 403 | 無權限 | `SUSPENDED`（棄單達上限，預設 1 次）`FORBIDDEN` |
 | 404 | 找不到 | `NOT_FOUND` `CART_NOT_FOUND` `ORDER_NOT_FOUND` `STATEMENT_NOT_FOUND` |
-| 409 | 業務規則不允許 | `SOLD_OUT` `DEADLINE_PASSED` `NOT_EDITABLE` `NOT_CONFIRMED` `NOT_QUOTED` `NOT_SPLITTABLE` `ILLEGAL_TRANSITION` `ALREADY_PAID` `NICKNAME_TAKEN` `CART_LOCKED` `NOT_LOCKED` |
+| 409 | 業務規則不允許 | `SOLD_OUT` `DEADLINE_PASSED` `NOT_EDITABLE` `NOT_CONFIRMED` `NOT_QUOTED` `NOT_SPLITTABLE` `ILLEGAL_TRANSITION` `ALREADY_PAID` `NICKNAME_TAKEN` `CART_LOCKED` `NOT_LOCKED` `CANCEL_REJECTED` |
 | 5xx | 伺服器錯誤 | `INTERNAL`（前台只對 5xx 與網路錯誤自動重試） |
 
 ---
@@ -221,7 +221,7 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 
 ### 10b. `POST /cart/cancel-request`（v2.3，027）
 請求 `{ cart_id, reason? }`（帶 Idempotency-Key；`reason` 最多 200 字）→ 回更新後的 CartItem（`cancel_status: "requested"`）
-- 還沒確認的品項 → `409 NOT_LOCKED`（直接 `/cart/remove` 就好）；已經在等處理的再送一次 → 回目前的 CartItem。被拒絕後可以再申請。
+- 還沒確認的品項 → `409 NOT_LOCKED`（直接 `/cart/remove` 就好）；已經在等處理的再送一次 → 回目前的 CartItem；店主拒絕過的 → `409 CANCEL_REJECTED`「店家已決定不取消，有問題請私訊店家」（不能再申請）。前台的 Idempotency-Key 用 `cancel:<cart_id>`。
 - 通知店主（後台站內通知＋LINE）。店主同意 → 品項移除、LINE 通知客人（`path=cart`）；拒絕 → `cancel_status: "rejected"`、`cancel_note`、LINE 通知客人。
 - 027 還沒在正式庫跑時：`locked` 一律 `false`（照舊可以自己移除），這支回 `503 NOT_READY`。
 - 喊單品項：餘量回補 ＋ `members.shout_drops + 1`（同一交易）
@@ -256,6 +256,7 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 ### 15. `POST /wishes/to-cart`
 請求 `{ wish_id, qty? }` → 回 `{ wish, cart_item }`；非「已報價」→ `409 NOT_QUOTED`；許願改為「已下單」
 - v2.3：`qty` 1～99（沒帶用許願時填的數量），不在範圍 → `400 BAD_QTY`。加進購物車的品項是已確認（`locked: true`）。
+- v2.3：同一個許願已經有**還沒確認**的購物車品項 → 合併數量（上限 99），不新增，回應 `merged: true`；那筆已經鎖定 → 另外新增一筆（`merged: false`）。已下單的許願（有報價）也可以再加。
 
 ### 27. `GET /wishes/board?sort=hot|new`（v1.5 許願牆）
 回店家審核通過（`public`）的許願，最多 100 則。`hot`（預設）依想要人數排，`new` 依上牆時間排。

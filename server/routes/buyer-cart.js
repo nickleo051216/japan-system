@@ -217,6 +217,8 @@ bpost('/api/v1/cart/cancel-request', async ({ me, body }) => {
   }
   if (row.status !== 'confirmed') throw err('NOT_LOCKED', '這個品項還沒送出，可以直接移除', 409);
   if (row.cancel_status === 'requested') return ok(cartShape(row));   // 已經在等店主處理
+  // liff#27：店主拒絕過就不能再申請（前台 rejected 狀態也不顯示申請鈕）
+  if (row.cancel_status === 'rejected') throw err('CANCEL_REJECTED', '店家已決定不取消，有問題請私訊店家', 409);
   const reason = body.reason === undefined || body.reason === null ? null : String(body.reason).trim().slice(0, 200) || null;
   await db.run(
     `UPDATE cart_items SET cancel_status = 'requested', cancel_reason = ?, cancel_requested_at = now(),
@@ -565,22 +567,38 @@ bpost('/api/v1/wishes/plus', async ({ me, body }) => {
 
 bpost('/api/v1/wishes/to-cart', async ({ me, body }) => {
   const w = await myWish(String(body.wish_id ?? ''), me.line_user_id);
-  if (w.wish_status !== '已報價') throw err('NOT_QUOTED', '這個許願還沒報價，請等店家回覆', 409);
+  // 已下單的許願也可以再加（例如想多買幾個）：只要報過價。
+  if (w.wish_status !== '已報價' && !(w.wish_status === '已下單' && num(w.quote_twd) > 0)) {
+    throw err('NOT_QUOTED', '這個許願還沒報價，請等店家回覆', 409);
+  }
   // 2026-12-20：可以帶 qty（1～99），沒帶就用許願時填的數量
   let qty = w.quantity;
   if (body.qty !== undefined && body.qty !== null && body.qty !== '') {
     qty = Number(body.qty);
     if (!Number.isInteger(qty) || qty < 1 || qty > 99) throw err('BAD_QTY', '數量請填 1～99');
   }
-  const cartId = uid('C');
+  // liff#27：同一個許願已經在購物車而且還沒確認 → 合併數量（上限 99），不新增一筆。
+  // 已經確認（鎖定）的不能動，另外新增一筆。
+  const open = await db.one(
+    `SELECT * FROM cart_items WHERE line_user_id = ? AND source = 'wish' AND ref = ? AND status = 'pending'
+      ORDER BY created_at DESC LIMIT 1`, me.line_user_id, w.wish_id);
+  let cartId;
+  let merged = false;
   await db.tx(async () => {
-    await db.run(
-      `INSERT INTO cart_items (cart_id, line_user_id, source, ref, name, jpy_taxed, price_twd, qty,
-                               ai_confidence, status, note, created_at)
-       VALUES (?,?,'wish',?,?,NULL,?,?,'high','confirmed',?,?)`,
-      cartId, me.line_user_id, w.wish_id, w.item_name, num(w.quote_twd), qty,
-      w.note || null, now());
-    await db.run("UPDATE wishlist SET wish_status = '已下單' WHERE wish_id = ?", w.wish_id);
+    if (open) {
+      cartId = open.cart_id;
+      merged = true;
+      await db.run('UPDATE cart_items SET qty = LEAST(99, qty + ?) WHERE cart_id = ?', qty, cartId);
+    } else {
+      cartId = uid('C');
+      await db.run(
+        `INSERT INTO cart_items (cart_id, line_user_id, source, ref, name, jpy_taxed, price_twd, qty,
+                                 ai_confidence, status, note, created_at)
+         VALUES (?,?,'wish',?,?,NULL,?,?,'high','confirmed',?,?)`,
+        cartId, me.line_user_id, w.wish_id, w.item_name, num(w.quote_twd), qty,
+        w.note || null, now());
+    }
+    if (w.wish_status !== '已下單') await db.run("UPDATE wishlist SET wish_status = '已下單' WHERE wish_id = ?", w.wish_id);
     // 有在等我決定的（報價在預算中間），就當作我說「要」了。
     try {
       await db.run(`UPDATE wish_decisions SET status = 'accepted', cart_id = ?, decided_at = ?
@@ -590,6 +608,7 @@ bpost('/api/v1/wishes/to-cart', async ({ me, body }) => {
   return ok({
     wish: await oneWish(w.wish_id, me.line_user_id),
     cart_item: cartShape(await db.one('SELECT * FROM cart_items WHERE cart_id = ?', cartId)),
+    merged,
   });
 });
 

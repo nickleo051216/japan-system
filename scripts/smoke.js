@@ -3048,8 +3048,8 @@ const login = async (id) =>
       && l3.locked === true && l3.cancel_note === '已經結帳排進這團了', [rj.json, l3]);
     const rjMsg = (await pending()).filter((n) => n.kind === 'cart_cancel' && n.line_user_id === 'U_buyer1');
     check('拒絕 → LINE 通知客人（附店家寫的原因）', rjMsg.length === 1 && /沒有通過/.test(pl(rjMsg[0]).text) && /排進這團/.test(pl(rjMsg[0]).text), rjMsg.map(pl));
-    check('被拒絕後可以再申請一次', (await B('POST', '/api/v1/cart/cancel-request', { body: { cart_id: p3.cart_id } })).json.data.cancel_status === 'requested');
-    await api('POST', '/api/v1/cart-cancels/decide', { token: owner, body: { cart_id: p3.cart_id, action: 'reject' } });
+    const again = await B('POST', '/api/v1/cart/cancel-request', { body: { cart_id: p3.cart_id } });
+    check('被拒絕後不能再申請 → 409 CANCEL_REJECTED「店家已決定不取消」', again.status === 409 && again.json.error.code === 'CANCEL_REJECTED' && /店家已決定不取消/.test(again.json.error.message), again.json);
 
     // 小幫手已經現場買到（掃標籤補登到購物車）的品項 → 店主同意前提醒要自行處理退款或轉賣
     const mno = (await api('GET', '/api/v1/members/list', { token: owner })).json.data.find((m) => m.line_user_id === 'U_buyer1').member_no;
@@ -3104,6 +3104,19 @@ const login = async (id) =>
       && (await B('POST', '/api/v1/wishes/to-cart', { body: { wish_id: w2.wish_id, qty: 100 } })).json.error?.code === 'BAD_QTY');
     const tc = (await B('POST', '/api/v1/wishes/to-cart', { body: { wish_id: w2.wish_id, qty: 3 } })).json.data;
     check('帶 qty=3 轉購物車 → 購物車 3 件、590 元、已確認（鎖定）', tc.cart_item.qty === 3 && tc.cart_item.price_twd === 590 && tc.cart_item.locked === true, tc.cart_item);
+    // liff#27：同一個許願還沒確認的購物車品項 → 合併數量（上限 99）；已經鎖定的 → 另外新增一筆
+    const tc2 = (await B('POST', '/api/v1/wishes/to-cart', { body: { wish_id: w2.wish_id, qty: 2 } })).json.data;
+    check('已經在購物車的那筆已鎖定 → 再加一次是另外新增一筆（不動鎖定的）', tc2.merged === false && tc2.cart_item.cart_id !== tc.cart_item.cart_id && tc2.cart_item.qty === 2
+      && (await B('GET', '/api/v1/cart/list')).json.data.find((c) => c.cart_id === tc.cart_item.cart_id).qty === 3, tc2);
+    const sqlw = async (q, args = []) => {
+      const { Client } = require('pg');
+      const c = new Client({ connectionString: databaseUrl }); await c.connect();
+      try { return (await c.query(q, args)).rows; } finally { await c.end(); }
+    };
+    await sqlw("UPDATE cart_items SET status = 'pending', qty = 98 WHERE cart_id = $1", [tc2.cart_item.cart_id]);
+    const tc3 = (await B('POST', '/api/v1/wishes/to-cart', { body: { wish_id: w2.wish_id, qty: 5 } })).json.data;
+    check('同一個許願有還沒確認的那筆 → 合併數量、上限 99，不新增', tc3.merged === true && tc3.cart_item.cart_id === tc2.cart_item.cart_id && tc3.cart_item.qty === 99, tc3);
+    await B('POST', '/api/v1/cart/remove', { body: { cart_id: tc2.cart_item.cart_id } });
     const after = (await mine()).find((x) => x.wish_id === w2.wish_id);
     check('客人已經下單、還沒買到 → 移到「待採購」，不能再下單', after && after.tab === 'buying' && after.can_order === false && after.wish_status === '已下單', after);
     }
