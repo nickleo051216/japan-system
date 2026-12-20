@@ -371,6 +371,30 @@ function startHarness() {
     check('AI 認不出來 → 仍算辨識結束，請客人自己填，不會卡在「辨識中」',
       blurry.ocr_done === true && blurry.price_twd === null && /自行填寫/.test(blurry.note), blurry);
 
+    // 2026-12-20 周小姐實測：客人轉傳店家貼了台幣價格標「$350」的照片，以前被當成「税込 ¥350」換成 NT$180
+    const t1 = await add('ocr_temp_n8ntwd01_202612200900001.jpg');
+    mock.claude.length = 0;
+    mock.claudeScript.push(claudeSays({ name: '麵包超人 湯匙', name_ja: null, jpy_taxed: null, price_twd: 350, confidence: 'high' }));
+    await run(ocrWf, '每分鐘');
+    const tcall = mock.claude.shift();
+    const tsys = tcall && tcall.body.messages.find((m) => m.role === 'system').content;
+    const tschema = tcall && tcall.body.response_format.json_schema.schema;
+    check('拍照下單的請求：schema 有 price_twd（必填、可 null），規則寫清楚 $／NT$／元是台幣、¥／円／税込是日幣、看不出幣別就都 null',
+      tschema && tschema.properties.price_twd && tschema.required.includes('price_twd')
+      && /NT\$/.test(tsys) && /台幣/.test(tsys) && /円/.test(tsys) && /看不出是哪一種幣別/.test(tsys), [tschema, tsys]);
+    const tg = await cartItem(t1.cart_id);
+    check('照片上是 $350 → 售價直接 NT$350（不換算），日幣留空', tg.price_twd === 350 && tg.jpy_taxed === null && tg.ocr_done === true, tg);
+    const t2 = await add('ocr_temp_n8ntwd02_202612200900002.jpg');
+    mock.claudeScript.push(claudeSays({ name: '麵包超人 叉子', name_ja: null, jpy_taxed: 350, price_twd: null, confidence: 'high' }));
+    await run(ocrWf, '每分鐘');
+    const tg2 = await cartItem(t2.cart_id);
+    check('照片上是 ¥350 → 照價目表換算成台幣', tg2.jpy_taxed === 350 && tg2.price_twd > 0 && tg2.price_twd !== 350, tg2);
+    const t3 = await add('ocr_temp_n8ntwd03_202612200900003.jpg');
+    mock.claudeScript.push(claudeSays({ name: '麵包超人 碗', name_ja: null, jpy_taxed: null, price_twd: null, confidence: 'medium' }));
+    await run(ocrWf, '每分鐘');
+    const tg3 = await cartItem(t3.cart_id);
+    check('看不出幣別（兩個都 null）→ 售價留空，請客人自己填', tg3.price_twd === null && tg3.jpy_taxed === null && /自行填寫/.test(tg3.note), tg3);
+
     mock.claude.length = 0;
     mock.claudeScript.length = 0;
     out = await run(ocrWf, '每分鐘');

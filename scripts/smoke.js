@@ -437,6 +437,21 @@ const login = async (id) =>
       body: { cart_id: im.cart_id, name: '貝親 母乳實感奶嘴', jpy_taxed: 649, ai_confidence: 'high' } });
     check('n8n 回寫辨識結果 → 套用級距價、辨識完成',
       ocrBack.json.data.cart_item.price_twd === 250 && ocrBack.json.data.cart_item.ocr_done === true, ocrBack.json);
+    {
+      // 2026-12-20：照片上貼的是台幣價格標（$350）→ n8n 送 price_twd，直接當售價、不換算
+      const MKH = { 'X-Notify-Token': 'smoke-notify-secret' };
+      const img = async (n) => (await B('POST', '/api/v1/cart/add-image', { body: { file_name: `ocr_temp_twd0000${n}_20261220093000${n}.jpg`, data: 'x' } })).json.data;
+      const [x1, x2, x3] = [await img(1), await img(2), await img(3)];
+      const w1 = (await api('POST', '/api/v1/ocr/result', { headers: MKH, body: { cart_id: x1.cart_id, name: '台幣標 湯匙', price_twd: 350, jpy_taxed: null, ai_confidence: 'high' } })).json.data;
+      check('2026-12-20 照片上是 $350 → 售價 NT$350（不換算）、日幣留空', w1.applied && w1.cart_item.price_twd === 350 && w1.cart_item.jpy_taxed === null, w1);
+      const w2 = (await api('POST', '/api/v1/ocr/result', { headers: MKH, body: { cart_id: x2.cart_id, name: '日幣標 叉子', jpy_taxed: 649, price_twd: null, ai_confidence: 'high' } })).json.data;
+      check('照片上是 ¥649 → 照價目表換成 NT$250', w2.cart_item.price_twd === 250 && w2.cart_item.jpy_taxed === 649, w2);
+      const w3 = (await api('POST', '/api/v1/ocr/result', { headers: MKH, body: { cart_id: x3.cart_id, name: '看不出幣別 碗', jpy_taxed: null, price_twd: null, ai_confidence: 'medium' } })).json.data;
+      check('兩個都沒有 → 售價留空，請客人自己填', w3.cart_item.price_twd === null && w3.cart_item.jpy_taxed === null && /自行填寫/.test(w3.cart_item.note || ''), w3);
+      await B('POST', '/api/v1/cart/remove', { body: { cart_id: x1.cart_id } });
+      await B('POST', '/api/v1/cart/remove', { body: { cart_id: x2.cart_id } });
+      await B('POST', '/api/v1/cart/remove', { body: { cart_id: x3.cart_id } });
+    }
     check('客人已自行確認過就不覆蓋',
       (await api('POST', '/api/v1/ocr/result', {
         headers: { 'X-Notify-Token': 'smoke-notify-secret' },
