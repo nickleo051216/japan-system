@@ -18,6 +18,19 @@ const audit = require('../lib/audit');
 const { OCR_MAX_ATTEMPTS, PHOTO_ORDER_NAME, cartShape, bget, bpost, err, num } = require('./buyer');
 const budget = require('../lib/wish-budget');
 const ocrHealth = require('../lib/ocr-health');
+const schema = require('../lib/schema');
+const customerNotify = require('../lib/customer-notify');
+
+/**
+ * 2026-12-20（027）：確認過的品項已經送到小幫手的採買清單 → 客人不能自己移除或修改，要「申請取消」。
+ * 027 還沒跑（沒有 cancel_status 欄）就不鎖，照舊。
+ */
+const CART_LOCKED_MSG = '已送給小幫手採買，要取消請按「申請取消」';
+async function assertUnlocked(row) {
+  if (row.status === 'confirmed' && (await schema.hasColumn('cart_items', 'cancel_status'))) {
+    throw err('CART_LOCKED', CART_LOCKED_MSG, 409);
+  }
+}
 
 // 合約 v1.2 #4：末八碼放寬為 [0-9a-z]，原本只收十六進位會把示範帳號擋掉。
 const IMAGE_NAME = /^ocr_temp_[0-9a-z]{8}_\d{15}\.(jpg|png|webp|heic)$/i;
@@ -130,6 +143,7 @@ bpost('/api/v1/cart/update', async ({ me, body }) => {
   if (row.source === 'broadcast') {
     throw err('NOT_EDITABLE', '喊單品項不能修改內容，如不需要請直接移除', 409);
   }
+  await assertUnlocked(row);
   const name = body.name !== undefined ? String(body.name).trim() : row.name;
   if (!name) throw err('BAD_NAME', '品名不能空白');
   const jpy = body.jpy_taxed !== undefined
@@ -151,6 +165,7 @@ bpost('/api/v1/cart/update', async ({ me, body }) => {
 
 bpost('/api/v1/cart/set-qty', async ({ me, body }) => {
   const row = await mine(String(body.cart_id ?? ''), me.line_user_id);
+  await assertUnlocked(row);
   const qty = qtyOf(body.qty);
   const delta = qty - row.qty;
   if (delta === 0) return ok(cartShape(row));
@@ -174,6 +189,7 @@ bpost('/api/v1/cart/set-qty', async ({ me, body }) => {
 
 bpost('/api/v1/cart/remove', async ({ me, body }) => {
   const row = await mine(String(body.cart_id ?? ''), me.line_user_id);
+  await assertUnlocked(row);
   let dropCount = me.shout_drops;
   await db.tx(async () => {
     if (row.source === 'broadcast' && row.ref) {
@@ -188,6 +204,38 @@ bpost('/api/v1/cart/remove', async ({ me, body }) => {
   });
   const lim = await drops.limit();
   return ok({ cart_id: row.cart_id, shout_drops: dropCount, drops_limit: lim, shout_suspended: dropCount >= lim });
+});
+
+// ---- 10b 申請取消（2026-12-20，027）------------------------------------------
+//
+// 確認過的品項（已經送到小幫手的採買清單）不能自己移除：送一筆取消申請給店主，
+// 店主同意才移除（/cart-cancels/decide，在 carts-admin.js）。
+bpost('/api/v1/cart/cancel-request', async ({ me, body }) => {
+  const row = await mine(String(body.cart_id ?? ''), me.line_user_id);
+  if (!('cancel_status' in row)) {
+    throw Object.assign(new Error('申請取消還沒開通（資料庫還沒更新），請直接聯絡店家'), { code: 'NOT_READY', status: 503 });
+  }
+  if (row.status !== 'confirmed') throw err('NOT_LOCKED', '這個品項還沒送出，可以直接移除', 409);
+  if (row.cancel_status === 'requested') return ok(cartShape(row));   // 已經在等店主處理
+  const reason = body.reason === undefined || body.reason === null ? null : String(body.reason).trim().slice(0, 200) || null;
+  await db.run(
+    `UPDATE cart_items SET cancel_status = 'requested', cancel_reason = ?, cancel_requested_at = now(),
+            cancel_decided_at = NULL, cancel_decided_by = NULL, cancel_note = NULL
+      WHERE cart_id = ?`, reason, row.cart_id);
+  await audit.record({ actor: me.line_user_id, action: 'cart.cancel_request', target: row.cart_id,
+    detail: { name: row.name, qty: row.qty, reason }, result: 'ok' });
+  // 通知店主：後台站內通知＋LINE（每一位店主）
+  const who = me.nickname || '客人';
+  const title = `${who} 申請取消：${row.name} ×${row.qty}`;
+  await db.run('INSERT INTO notifications (notif_id, audience, kind, title, body, target, created_at) VALUES (?,?,?,?,?,?,?)',
+    uid('ntf'), 'owner', 'cart_cancel', title, reason ? `原因：${reason}` : null, row.cart_id, now());
+  const text = `🙋 取消申請\n\n${who} 想取消「${row.name}」×${row.qty}\n${reason ? `原因：${reason}\n` : ''}`
+    + '\n請到後台首頁「今天要處理」同意或拒絕。';
+  for (const o of await db.all("SELECT line_user_id FROM members WHERE role = 'owner' AND status <> '停用'")) {
+    await customerNotify.soft({ kind: 'cart_cancel', lineUserId: o.line_user_id,
+      payload: { cart_id: row.cart_id, ref: `${row.cart_id}:req:${Date.now()}`, text } });
+  }
+  return ok(cartShape(await db.one('SELECT * FROM cart_items WHERE cart_id = ?', row.cart_id)));
 });
 
 // ---- 11 喊單 ---------------------------------------------------------------
@@ -328,10 +376,55 @@ async function myWish(wishId, user) {
   return w;
 }
 
-bget('/api/v1/wishes/list', async ({ me }) => ok(await wishesOut(await db.all(
-  `SELECT ${WISH_COLS} FROM wishlist w
-    WHERE w.line_user_id = ? AND w.wish_status <> '已下單' ORDER BY w.wished_at DESC`,
-  me.line_user_id), me.line_user_id)));
+/**
+ * 我的許願（2026-12-20 改版：三個分頁，分類由後端算好）。
+ *   tab = 'opened'      已開團：已報價或已開喊單，可以下單
+ *         'buying'      待採購：尋找中，或已經下單但還沒買到
+ *         'unavailable' 暫時找不到：現場缺貨、保留下團
+ * 已經下單而且買到了（或品項被移除）的不列。
+ * 每一筆多 name、image_url、want_count（想要人數，含 +1）、price_twd（報價或喊單價，沒有就 null）、can_order。
+ * ?q= 搜尋品名／日文名／品牌／備註；?sort=want（想要人數多的先）｜new（新的先，預設）。
+ */
+const WISH_TAB_ZH = { opened: '已開團', buying: '待採購', unavailable: '暫時找不到' };
+// 已下單的許願：購物車還沒結帳，或結帳了但那張單的這一項還沒到貨 → 還算「待採購」
+const WISH_ORDERED_OPEN_SQL = `EXISTS (
+  SELECT 1 FROM cart_items c WHERE c.source = 'wish' AND c.ref = w.wish_id AND c.line_user_id = w.line_user_id
+     AND (c.status IN ('pending','confirmed')
+          OR (c.status = 'ordered' AND EXISTS (
+                SELECT 1 FROM order_items oi JOIN orders o ON o.order_id = oi.order_id
+                 WHERE o.line_user_id = w.line_user_id AND oi.source = 'wish' AND oi.name = c.name
+                   AND oi.item_status <> '已到貨' AND o.status IN ('待確認','已報價')))))`;
+
+function wishTab(w) {
+  if (w.wish_status === '已下單') return 'buying';
+  if (w.broadcast_send_id || w.wish_status === '已報價') return 'opened';
+  if (w.wish_status === '現場缺貨' || w.wish_status === '保留下團') return 'unavailable';
+  return 'buying';
+}
+
+bget('/api/v1/wishes/list', async ({ me, query }) => {
+  const q = String(query.q || '').trim().slice(0, 40);
+  const like = '%' + q.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
+  const sort = query.sort === 'want' ? 'votes DESC, w.wished_at DESC' : 'w.wished_at DESC';
+  const rows = await db.all(
+    `SELECT ${WISH_COLS}, b.price_twd AS bc_price_twd, b.remaining AS bc_remaining, b.deadline_at AS bc_deadline_at
+       FROM wishlist w LEFT JOIN broadcast b ON b.send_id = w.broadcast_send_id
+      WHERE w.line_user_id = ? AND (w.wish_status <> '已下單' OR ${WISH_ORDERED_OPEN_SQL})
+        ${q ? 'AND (w.item_name ILIKE ? OR w.item_name_ja ILIKE ? OR w.brand ILIKE ? OR w.note ILIKE ?)' : ''}
+      ORDER BY ${sort}`, me.line_user_id, ...(q ? [like, like, like, like] : []));
+  const out = await wishesOut(rows, me.line_user_id);
+  return ok(out.map((x, i) => {
+    const r = rows[i];
+    const tab = wishTab(r);
+    const bcOpen = !!r.broadcast_send_id && Number(r.bc_remaining) > 0 && (!r.bc_deadline_at || new Date(r.bc_deadline_at) > new Date());
+    return {
+      ...x, tab, tab_zh: WISH_TAB_ZH[tab], name: x.item_name, image_url: x.picture,
+      want_count: x.votes + 1,
+      price_twd: x.quote_twd ?? num(r.bc_price_twd),
+      can_order: r.wish_status === '已報價' || (r.wish_status !== '已下單' && bcOpen),
+    };
+  }));
+});
 
 const WISH_IMAGE_EXT = { 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/webp': 'webp',
   'image/heic': 'heic', 'image/heif': 'heif' };
@@ -473,13 +566,19 @@ bpost('/api/v1/wishes/plus', async ({ me, body }) => {
 bpost('/api/v1/wishes/to-cart', async ({ me, body }) => {
   const w = await myWish(String(body.wish_id ?? ''), me.line_user_id);
   if (w.wish_status !== '已報價') throw err('NOT_QUOTED', '這個許願還沒報價，請等店家回覆', 409);
+  // 2026-12-20：可以帶 qty（1～99），沒帶就用許願時填的數量
+  let qty = w.quantity;
+  if (body.qty !== undefined && body.qty !== null && body.qty !== '') {
+    qty = Number(body.qty);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 99) throw err('BAD_QTY', '數量請填 1～99');
+  }
   const cartId = uid('C');
   await db.tx(async () => {
     await db.run(
       `INSERT INTO cart_items (cart_id, line_user_id, source, ref, name, jpy_taxed, price_twd, qty,
                                ai_confidence, status, note, created_at)
        VALUES (?,?,'wish',?,?,NULL,?,?,'high','confirmed',?,?)`,
-      cartId, me.line_user_id, w.wish_id, w.item_name, num(w.quote_twd), w.quantity,
+      cartId, me.line_user_id, w.wish_id, w.item_name, num(w.quote_twd), qty,
       w.note || null, now());
     await db.run("UPDATE wishlist SET wish_status = '已下單' WHERE wish_id = ?", w.wish_id);
     // 有在等我決定的（報價在預算中間），就當作我說「要」了。

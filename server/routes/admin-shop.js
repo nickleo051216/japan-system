@@ -350,6 +350,12 @@ post('/api/v1/broadcast/adjust', async ({ actor, body }) => {
 // ---- 許願報價 -------------------------------------------------------------
 
 const WISH_MARKS = ['待處理', '現場缺貨', '保留下團'];
+/**
+ * 2026-12-20 後台「更新進度」改用周小姐的三個字：
+ *   許願中 → 待處理｜已找到 → 已報價（同時要填台幣單價＝報價）｜缺貨 → 現場缺貨
+ * 舊的值（待處理／現場缺貨／保留下團）照樣收。
+ */
+const WISH_PROGRESS_LABELS = { 許願中: '待處理', 缺貨: '現場缺貨', 已找到: '已報價' };
 
 const WALL_STATUSES = ['private', 'pending', 'public', 'hidden'];
 
@@ -463,6 +469,11 @@ post('/api/v1/wishes/quote', async ({ actor, body }) => {
   auth.requireCap(actor, 'order.write');
   const w = await db.one('SELECT * FROM wishlist WHERE wish_id = ?', String(body.wish_id ?? ''));
   if (!w) throw err('NOT_FOUND', '找不到這個許願', 404);
+  return ok(await quoteWish(actor, w, body));
+});
+
+/** 許願報價（/wishes/quote 和「更新進度」選「已找到」共用）。 */
+async function quoteWish(actor, w, body) {
   if (w.wish_status === '已下單') throw err('NOT_EDITABLE', '客人已經下單了，改價請到訂單報價', 409);
   const jpy = num(body.jpy_taxed);
   let twd = num(body.quote_twd);
@@ -480,9 +491,9 @@ post('/api/v1/wishes/quote', async ({ actor, body }) => {
   const quotedWish = await db.one('SELECT * FROM wishlist WHERE wish_id = ?', w.wish_id);
   // 許願的人被自動處理了，就只發那一則（「已幫你保留」或「先幫你略過」），不再發一般的「報價好了」。
   if (!auto.owner_auto) await customerNotify.wishQuoted(quotedWish);
-  return ok({ ...quotedWish, quote_twd: num(quotedWish.quote_twd),
-    auto: { auto_buy: 0, auto_reject: 0, pending: 0, ...(auto.counts || {}) } });
-});
+  return { ...quotedWish, quote_twd: num(quotedWish.quote_twd),
+    auto: { auto_buy: 0, auto_reject: 0, pending: 0, ...(auto.counts || {}) } };
+}
 
 /** 報價前試算：報這個價會自動幫幾個人放進購物車、略過幾個、要問幾個（不給是誰）。 */
 get('/api/v1/wishes/budget-preview', async ({ actor, query }) => {
@@ -561,10 +572,26 @@ post('/api/v1/wishes/progress', async ({ actor, body }) => {
   const w = await db.one('SELECT * FROM wishlist WHERE wish_id = ?', String(body.wish_id ?? ''));
   if (!w) throw err('NOT_FOUND', '找不到這個許願', 404);
   const note = body.note === undefined || body.note === null ? null : String(body.note).trim().slice(0, 120);
-  const status = body.status ? String(body.status) : null;
-  if (status && !WISH_MARKS.includes(status)) throw err('BAD_STATUS', `狀態只能是：${WISH_MARKS.join('、')}`);
+  const raw = body.status ? String(body.status) : null;
+  const status = raw && WISH_PROGRESS_LABELS[raw] ? WISH_PROGRESS_LABELS[raw] : raw;
+  if (status && status !== '已報價' && !WISH_MARKS.includes(status)) {
+    throw err('BAD_STATUS', `狀態只能是：${Object.keys(WISH_PROGRESS_LABELS).join('、')}`);
+  }
   if (status && w.wish_status === '已下單') throw err('NOT_EDITABLE', '客人已經下單了', 409);
   if (!note && !status) throw err('BAD_REQUEST', '請寫一句進度，或選一個狀態');
+  if (status === '已報價') {
+    // 「已找到」＝報價：一定要有台幣單價（price_twd），或日幣（jpy_taxed）照價目表換
+    if (num(body.price_twd) === null && num(body.quote_twd) === null && num(body.jpy_taxed) === null) {
+      throw err('BAD_PRICE', '選「已找到」要同時填台幣單價');
+    }
+    const quoted = await quoteWish(actor, w, { quote_twd: body.price_twd ?? body.quote_twd, jpy_taxed: body.jpy_taxed });
+    if (note) await db.run('UPDATE wishlist SET progress_note = ?, progress_at = now() WHERE wish_id = ?', note, w.wish_id);
+    else await db.run('UPDATE wishlist SET progress_at = now() WHERE wish_id = ?', w.wish_id);
+    const fresh = await db.one('SELECT * FROM wishlist WHERE wish_id = ?', w.wish_id);
+    return ok({ wish_id: fresh.wish_id, wish_status: fresh.wish_status, progress: PROGRESS_ZH(fresh),
+      progress_label: '已找到', quote_twd: num(fresh.quote_twd), auto: quoted.auto,
+      progress_note: fresh.progress_note, progress_at: fresh.progress_at });
+  }
   await db.run(
     `UPDATE wishlist SET progress_note = coalesce(?, progress_note), progress_at = now(),
             wish_status = coalesce(?, wish_status) WHERE wish_id = ?`, note || null, status, w.wish_id);
@@ -573,6 +600,7 @@ post('/api/v1/wishes/progress', async ({ actor, body }) => {
   const fresh = await db.one('SELECT * FROM wishlist WHERE wish_id = ?', w.wish_id);
   if (status === '現場缺貨' && w.wish_status !== '現場缺貨') await customerNotify.wishOutOfStock(fresh);
   return ok({ wish_id: fresh.wish_id, wish_status: fresh.wish_status, progress: PROGRESS_ZH(fresh),
+    progress_label: { 待處理: '許願中', 現場缺貨: '缺貨' }[fresh.wish_status] || PROGRESS_ZH(fresh),
     progress_note: fresh.progress_note, progress_at: fresh.progress_at });
 });
 

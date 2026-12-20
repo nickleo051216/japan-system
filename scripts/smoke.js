@@ -390,6 +390,12 @@ const login = async (id) =>
 
     section('買家 API（BUYER_API_CONTRACT）— 會員與首頁');
     const B = (m, u, o) => api(m, u, { token: buyer, ...o });
+    // 2026-12-20（027）：確認過的品項（喊單一喊就是確認過）鎖定，客人不能自己移除 →
+    // 要「申請取消」、店主同意。喊單照舊算一次棄單、餘量補回。
+    const dropShout = async (cartId, who = B) => {
+      await who('POST', '/api/v1/cart/cancel-request', { body: { cart_id: cartId } });
+      return (await api('POST', '/api/v1/cart-cancels/decide', { token: owner, body: { cart_id: cartId, action: 'approve' } })).json.data;
+    };
     check('未帶 token 一律 401', (await api('GET', '/api/v1/home/summary')).status === 401);
     const prof = (await B('GET', '/api/v1/me/profile')).json.data;
     check('會員資料欄位齊全',
@@ -477,8 +483,10 @@ const login = async (id) =>
     check('排候補',
       (await B('POST', '/api/v1/broadcast/waitlist', { body: { send_id: 'BC-SEED-002', on: true } }))
         .json.data.waitlisted === true);
-    const drop = (await B('POST', '/api/v1/cart/remove', { body: { cart_id: sh.cart_item.cart_id } })).json.data;
-    check('取消喊單 → 記一次棄單', drop.shout_drops === 1, drop);
+    check('2026-12-20 喊單一喊就鎖定：客人不能自己移除 → 409 CART_LOCKED',
+      (await B('POST', '/api/v1/cart/remove', { body: { cart_id: sh.cart_item.cart_id } })).json.error?.code === 'CART_LOCKED');
+    const drop = await dropShout(sh.cart_item.cart_id);
+    check('取消喊單（客人申請、店主同意）→ 記一次棄單', drop.shout_drops === 1, drop);
     check('餘量已回補',
       (await B('GET', '/api/v1/home/summary')).json.data.broadcast
         .find((b) => b.send_id === 'BC-SEED-002').remaining === 3);
@@ -501,7 +509,7 @@ const login = async (id) =>
     const sh3 = await B('POST', '/api/v1/broadcast/shout', { body: { send_id: 'BC-SEED-002', qty: 1 } });
     check('店主把上限改成 3 → 客人立刻恢復可喊（資料庫跟著同一個設定）',
       prof3.drops_limit === 3 && prof3.shout_suspended === false && sh3.status === 200, { prof3, sh3: sh3.json });
-    await B('POST', '/api/v1/cart/remove', { body: { cart_id: sh3.json.data.cart_item.cart_id } });
+    await dropShout(sh3.json.data.cart_item.cart_id);
     await api('POST', '/api/v1/settings/shop', { token: owner, body: { shout_drop_limit: '' } });
     check('清空上限回到預設 1；棄單 2 次 → 暫停',
       (await B('POST', '/api/v1/broadcast/shout', { body: { send_id: 'BC-SEED-002', qty: 1 } })).json.error?.code === 'SUSPENDED');
@@ -516,7 +524,7 @@ const login = async (id) =>
         && (await B('GET', '/api/v1/me/profile')).json.data.shout_suspended === false, rd.json);
     // 後面的對帳單段落會驗「付清就自動恢復」：先讓這位客人再棄單一次。
     const reDrop = (await B('POST', '/api/v1/broadcast/shout', { body: { send_id: 'BC-SEED-002', qty: 1 } })).json.data;
-    await B('POST', '/api/v1/cart/remove', { body: { cart_id: reDrop.cart_item.cart_id } });
+    await dropShout(reDrop.cart_item.cart_id);
     // 下面的併發測試要真的能喊：暫時放寬上限，對帳單段落再改回預設。
     await api('POST', '/api/v1/settings/shop', { token: owner, body: { shout_drop_limit: 5 } });
 
@@ -2242,7 +2250,7 @@ const login = async (id) =>
 
     // 客人先棄單一次，付清後應該自動恢復喊單資格
     const ecDrop = (await B('POST', '/api/v1/broadcast/shout', { body: { send_id: 'BC-SEED-002', qty: 1 } })).json.data;
-    await B('POST', '/api/v1/cart/remove', { body: { cart_id: ecDrop.cart_item.cart_id } });
+    await dropShout(ecDrop.cart_item.cart_id);
     check('（前置）客人目前被暫停喊單', (await B('GET', '/api/v1/me/profile')).json.data.shout_suspended === true);
 
     const good = signed(EC_LIVE, paidFields(EC_LIVE, pi2.fields.MerchantTradeNo, amt));
@@ -2975,6 +2983,129 @@ const login = async (id) =>
     await N('POST', '/api/v1/cart/confirm', { body: { cart_ids: [cid] } });
     const co = await N('POST', '/api/v1/orders/checkout', { body: { cart_ids: [cid], pickup: { type: 'cvs' }, invoice: { type: 'carrier' } } });
     check('會員資料存的是自然人憑證、結帳選 carrier 沒帶載具 → 發票照自然人憑證開', co.status === 200 && co.json.data.invoice === '自然人憑證 AB12345678901234', co.json);
+    }
+
+    {
+    section('2026-12-20 第 2 輪 A：確認後鎖定＋申請取消（027）');
+    const MK = { headers: { 'X-Notify-Token': 'smoke-notify-secret' } };
+    const pending = async () => (await api('POST', '/api/v1/notify/pending', { ...MK, body: { limit: 100 } })).json.data.notifications;
+    const pl = (n) => (typeof n.payload === 'string' ? JSON.parse(n.payload) : n.payload);
+    const sqlq = async (q, args = []) => {
+      const { Client } = require('pg');
+      const c = new Client({ connectionString: databaseUrl }); await c.connect();
+      try { return (await c.query(q, args)).rows; } finally { await c.end(); }
+    };
+    await pending();
+    const add = async (name, qty = 1) => (await B('POST', '/api/v1/cart/add-text', { body: { name, qty, jpy_taxed: 1000 } })).json.data;
+    const p0 = await add('A 還沒確認的口水巾');
+    check('還沒確認的品項：locked=false，可以自己移除', p0.locked === false && p0.cancel_status === null
+      && (await B('POST', '/api/v1/cart/remove', { body: { cart_id: p0.cart_id } })).status === 200, p0);
+    const p1 = await add('A 確認後鎖定 小襪子', 2);
+    await B('POST', '/api/v1/cart/confirm', { body: { cart_ids: [p1.cart_id] } });
+    const l1 = (await B('GET', '/api/v1/cart/list')).json.data.find((c) => c.cart_id === p1.cart_id);
+    check('確認之後 locked=true', l1.locked === true && l1.cancel_status === null, l1);
+    const rm = await B('POST', '/api/v1/cart/remove', { body: { cart_id: p1.cart_id } });
+    check('已鎖定 → 移除被擋 409 CART_LOCKED（訊息教客人按「申請取消」）', rm.status === 409 && rm.json.error.code === 'CART_LOCKED' && /申請取消/.test(rm.json.error.message), rm.json);
+    check('已鎖定 → 改內容、改數量也被擋', (await B('POST', '/api/v1/cart/update', { body: { cart_id: p1.cart_id, name: 'x' } })).json.error?.code === 'CART_LOCKED'
+      && (await B('POST', '/api/v1/cart/set-qty', { body: { cart_id: p1.cart_id, qty: 5 } })).json.error?.code === 'CART_LOCKED');
+    const p2 = await add('A 沒確認的不用申請');
+    check('還沒確認的品項申請取消 → 409 NOT_LOCKED（直接移除就好）', (await B('POST', '/api/v1/cart/cancel-request', { body: { cart_id: p2.cart_id } })).json.error?.code === 'NOT_LOCKED');
+    await B('POST', '/api/v1/cart/remove', { body: { cart_id: p2.cart_id } });
+
+    const adminCarts = async () => (await api('GET', '/api/v1/carts/admin-list', { token: owner })).json.data;
+    const before = await adminCarts();
+    check('（前置）採買清單的「客人購物車」看得到這件（客人已確認）', before.items.some((i) => i.cart_id === p1.cart_id && i.stage === 'checkout'));
+    const cr = await api('POST', '/api/v1/cart/cancel-request', { token: buyer, idem: 'a-cancel-1', body: { cart_id: p1.cart_id, reason: '買錯尺寸了' } });
+    check('申請取消 → 回 CartItem：cancel_status=requested、還是 locked', cr.status === 200 && cr.json.data.cancel_status === 'requested' && cr.json.data.locked === true, cr.json);
+    check('同一把 Idempotency-Key 重送 → 同一個結果', JSON.stringify((await api('POST', '/api/v1/cart/cancel-request', { token: buyer, idem: 'a-cancel-1', body: { cart_id: p1.cart_id } })).json) === JSON.stringify(cr.json));
+    const ownerNote = await sqlq("SELECT title, body FROM notifications WHERE kind = 'cart_cancel' AND target = $1", [p1.cart_id]);
+    const ownerLine = (await pending()).filter((n) => n.kind === 'cart_cancel' && pl(n).cart_id === p1.cart_id);
+    check('通知店主：後台站內通知＋LINE（寫誰、哪件、原因）', ownerNote.length === 1 && /小周 申請取消/.test(ownerNote[0].title) && /買錯尺寸/.test(ownerNote[0].body)
+      && ownerLine.length >= 1 && ownerLine.every((n) => n.line_user_id === 'U_owner') && /買錯尺寸/.test(pl(ownerLine[0]).text), [ownerNote, ownerLine]);
+    check('小幫手看不到取消申請 → 403', (await api('GET', '/api/v1/cart-cancels/list', { token: helper })).status === 403);
+    check('小幫手不能處理取消申請 → 403', (await api('POST', '/api/v1/cart-cancels/decide', { token: helper, body: { cart_id: p1.cart_id, action: 'approve' } })).status === 403);
+    const list1 = (await api('GET', '/api/v1/cart-cancels/list', { token: owner })).json.data;
+    const it1 = list1.find((x) => x.cart_id === p1.cart_id);
+    check('店主的取消申請清單：客人、品項、數量、原因', it1 && it1.nickname === '小周' && it1.qty === 2 && it1.reason === '買錯尺寸了' && it1.bought === false, it1);
+    const todo = (await api('GET', '/api/v1/dashboard/summary', { token: owner })).json.data.todo;
+    check('首頁「今天要處理」有取消申請（連到連線採買清單的「取消申請」）', todo.some((t) => t.kind === 'cart_cancel' && t.link === '#/board?f=cancel'), todo);
+    const ap = await api('POST', '/api/v1/cart-cancels/decide', { token: owner, body: { cart_id: p1.cart_id, action: 'approve' } });
+    check('店主同意 → 品項移除', ap.status === 200 && ap.json.data.status === 'removed' && ap.json.data.warning === null
+      && !(await B('GET', '/api/v1/cart/list')).json.data.some((c) => c.cart_id === p1.cart_id), ap.json);
+    const after = await adminCarts();
+    check('採買清單的需求扣回：客人購物車不再有這件，「客人已確認」少 1', !after.items.some((i) => i.cart_id === p1.cart_id)
+      && after.stages.checkout === before.stages.checkout - 1, [before.stages, after.stages]);
+    const toBuyer = (await pending()).filter((n) => n.kind === 'cart_cancel' && n.line_user_id === 'U_buyer1');
+    check('同意 → LINE 通知客人（點了去購物車）', toBuyer.length === 1 && /已同意/.test(pl(toBuyer[0]).text) && pl(toBuyer[0]).path === 'cart', toBuyer.map(pl));
+    check('處理過的不能再處理 → 409 NOT_REQUESTED', (await api('POST', '/api/v1/cart-cancels/decide', { token: owner, body: { cart_id: p1.cart_id, action: 'reject' } })).json.error?.code === 'NOT_REQUESTED');
+
+    const p3 = await add('A 拒絕取消 奶瓶');
+    await B('POST', '/api/v1/cart/confirm', { body: { cart_ids: [p3.cart_id] } });
+    await B('POST', '/api/v1/cart/cancel-request', { body: { cart_id: p3.cart_id } });
+    const rj = await api('POST', '/api/v1/cart-cancels/decide', { token: owner, body: { cart_id: p3.cart_id, action: 'reject', note: '已經結帳排進這團了' } });
+    const l3 = (await B('GET', '/api/v1/cart/list')).json.data.find((c) => c.cart_id === p3.cart_id);
+    check('店主拒絕（寫原因）→ cancel_status=rejected，品項還在、還是鎖定，客人看得到原因', rj.status === 200 && l3 && l3.cancel_status === 'rejected'
+      && l3.locked === true && l3.cancel_note === '已經結帳排進這團了', [rj.json, l3]);
+    const rjMsg = (await pending()).filter((n) => n.kind === 'cart_cancel' && n.line_user_id === 'U_buyer1');
+    check('拒絕 → LINE 通知客人（附店家寫的原因）', rjMsg.length === 1 && /沒有通過/.test(pl(rjMsg[0]).text) && /排進這團/.test(pl(rjMsg[0]).text), rjMsg.map(pl));
+    check('被拒絕後可以再申請一次', (await B('POST', '/api/v1/cart/cancel-request', { body: { cart_id: p3.cart_id } })).json.data.cancel_status === 'requested');
+    await api('POST', '/api/v1/cart-cancels/decide', { token: owner, body: { cart_id: p3.cart_id, action: 'reject' } });
+
+    // 小幫手已經現場買到（掃標籤補登到購物車）的品項 → 店主同意前提醒要自行處理退款或轉賣
+    const mno = (await api('GET', '/api/v1/members/list', { token: owner })).json.data.find((m) => m.line_user_id === 'U_buyer1').member_no;
+    const bought = (await api('POST', '/api/v1/purchase/record', { token: helper, body: { member_no: mno, name: 'A 已買到的 圍兜', price_twd: 300, qty: 1 } })).json.data;
+    await B('POST', '/api/v1/cart/confirm', { body: { cart_ids: [bought.cart_id] } });
+    await B('POST', '/api/v1/cart/cancel-request', { body: { cart_id: bought.cart_id, reason: '不要了' } });
+    const it2 = (await api('GET', '/api/v1/cart-cancels/list', { token: owner })).json.data.find((x) => x.cart_id === bought.cart_id);
+    check('小幫手已經買了 → 清單標 bought、提示「同意後要自行處理退款或轉賣」', it2 && it2.bought === true && /退款或轉賣/.test(it2.bought_hint), it2);
+    const ap2 = (await api('POST', '/api/v1/cart-cancels/decide', { token: owner, body: { cart_id: bought.cart_id, action: 'approve' } })).json.data;
+    check('同意 → 回應帶 warning 提醒店主', ap2.status === 'removed' && /退款或轉賣/.test(ap2.warning), ap2);
+    await pending();
+    }
+
+    {
+    section('2026-12-20 第 2 輪 B：我的許願三個分頁、搜尋、帶數量轉購物車、後台三個字');
+    const W = async (item_name, extra = {}) => (await B('POST', '/api/v1/wishes/create', { body: { src: 'text', item_name, quantity: 1, ...extra } })).json.data;
+    const w1 = await W('B 許願池 尋找中 紗布衣');
+    const w2 = await W('B 許願池 已找到 吸管杯', { note: '要粉紅色' });
+    const w3 = await W('B 許願池 缺貨 浴巾');
+    const w4 = await W('B 許願池 保留下團 推車掛勾');
+    const PG = (wish_id, status, extra = {}) => api('POST', '/api/v1/wishes/progress', { token: owner, body: { wish_id, status, ...extra } });
+    const noPrice = await PG(w2.wish_id, '已找到');
+    check('後台選「已找到」沒填台幣單價 → BAD_PRICE', noPrice.json.error?.code === 'BAD_PRICE', noPrice.json);
+    const found = await PG(w2.wish_id, '已找到', { price_twd: 590, note: '大阪店有貨' });
+    check('「已找到」＋台幣單價 → 等於報價（已報價、590）', found.status === 200 && found.json.data.wish_status === '已報價' && found.json.data.quote_twd === 590
+      && found.json.data.progress_label === '已找到' && found.json.data.progress_note === '大阪店有貨', found.json);
+    const oos = await PG(w3.wish_id, '缺貨');
+    check('「缺貨」→ 現場缺貨', oos.json.data.wish_status === '現場缺貨' && oos.json.data.progress_label === '缺貨', oos.json);
+    await PG(w4.wish_id, '保留下團');
+    const back = await PG(w1.wish_id, '許願中', { note: '問過三家了' });
+    check('「許願中」→ 待處理（舊的值也照收）', back.json.data.wish_status === '待處理' && back.json.data.progress_label === '許願中', back.json);
+    check('不認得的狀態 → BAD_STATUS', (await PG(w1.wish_id, '亂寫')).json.error?.code === 'BAD_STATUS');
+
+    const mine = async (qs = '') => (await B('GET', '/api/v1/wishes/list' + qs)).json.data;
+    const all = await mine();
+    const by = (w) => all.find((x) => x.wish_id === w.wish_id);
+    check('分頁：尋找中 → buying、已報價 → opened、現場缺貨／保留下團 → unavailable',
+      by(w1).tab === 'buying' && by(w2).tab === 'opened' && by(w3).tab === 'unavailable' && by(w4).tab === 'unavailable'
+      && by(w2).tab_zh === '已開團' && by(w1).tab_zh === '待採購' && by(w3).tab_zh === '暫時找不到', [w1, w2, w3, w4].map((w) => by(w) && by(w).tab));
+    check('每一筆有 name、image_url、want_count（含自己）、price_twd、can_order', by(w2).name === 'B 許願池 已找到 吸管杯' && 'image_url' in by(w2)
+      && by(w2).want_count === by(w2).votes + 1 && by(w2).price_twd === 590 && by(w2).can_order === true
+      && by(w1).price_twd === null && by(w1).can_order === false && by(w3).can_order === false, by(w2));
+    const hit = await mine('?q=' + encodeURIComponent('粉紅'));
+    check('?q= 搜尋品名或備註（備註「要粉紅色」找得到）', hit.length === 1 && hit[0].wish_id === w2.wish_id, hit.map((x) => x.name));
+    check('?q= 搜尋品名', (await mine('?q=' + encodeURIComponent('推車掛勾'))).map((x) => x.wish_id).join() === w4.wish_id);
+    const byWant = await mine('?sort=want');
+    check('?sort=want → 想要人數多的排前面', byWant.every((x, i) => i === 0 || byWant[i - 1].want_count >= x.want_count), byWant.map((x) => x.want_count));
+    const byNew = await mine('?sort=new');
+    check('?sort=new → 新的排前面', byNew.every((x, i) => i === 0 || new Date(byNew[i - 1].wished_at) >= new Date(x.wished_at)));
+
+    check('轉購物車 qty 不是 1～99 → BAD_QTY', (await B('POST', '/api/v1/wishes/to-cart', { body: { wish_id: w2.wish_id, qty: 0 } })).json.error?.code === 'BAD_QTY'
+      && (await B('POST', '/api/v1/wishes/to-cart', { body: { wish_id: w2.wish_id, qty: 100 } })).json.error?.code === 'BAD_QTY');
+    const tc = (await B('POST', '/api/v1/wishes/to-cart', { body: { wish_id: w2.wish_id, qty: 3 } })).json.data;
+    check('帶 qty=3 轉購物車 → 購物車 3 件、590 元、已確認（鎖定）', tc.cart_item.qty === 3 && tc.cart_item.price_twd === 590 && tc.cart_item.locked === true, tc.cart_item);
+    const after = (await mine()).find((x) => x.wish_id === w2.wish_id);
+    check('客人已經下單、還沒買到 → 移到「待採購」，不能再下單', after && after.tab === 'buying' && after.can_order === false && after.wish_status === '已下單', after);
     }
 
     // 「還沒開團」只會發生在全新的資料庫（示範資料一定有團），所以另開一個空的資料庫測。

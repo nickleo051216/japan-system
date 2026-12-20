@@ -44,23 +44,29 @@ export async function render(root, ctx) {
       h('div', { class: 'tiny muted' }, `${w.nickname} 許願・${dt(w.wished_at)}${w.quote_twd ? `・報價 ${nt(w.quote_twd)}` : ''}`),
       w.progress_note ? h('div', { class: 'wr-note' }, w.progress_note, h('span', { class: 'tiny muted' }, `　${dt(w.progress_at)}`)) : null,
       session.can('order.write') && w.wish_status !== '已下單'
-        ? h('button', { class: 'btn sm', type: 'button', onClick: () => progressDialog(w) }, '更新尋找進度') : null));
+        ? h('button', { class: 'btn sm', type: 'button', onClick: () => progressDialog(w) }, '更新進度') : null));
 
   const progressDialog = (w) => {
     const note = h('input', { type: 'text', maxlength: '120', placeholder: '例：大阪店問過了，下週補貨', value: w.progress_note || '' });
+    // 2026-12-20：周小姐的三個字。「已找到」要同時填台幣單價（等於報價，客人就能下單）。
     const st = h('select', {},
       h('option', { value: '' }, '狀態不變'),
-      h('option', { value: '待處理' }, '尋找中'),
-      h('option', { value: '現場缺貨' }, '現場缺貨（會 LINE 通知許願的人）'),
-      h('option', { value: '保留下團' }, '保留下團'));
-    modal(`更新尋找進度：${w.item_name}`, h('div', {},
+      h('option', { value: '許願中' }, '許願中'),
+      h('option', { value: '已找到' }, '已找到（要填台幣單價）'),
+      h('option', { value: '缺貨' }, '缺貨（會 LINE 通知許願的人）'));
+    const priceIn = h('input', { type: 'number', min: '1', inputmode: 'numeric', placeholder: '台幣單價，例如 590', value: w.quote_twd ?? '' });
+    const priceBox = h('label', { class: 'field', style: 'display:none' }, h('span', {}, '台幣單價（＝報價，客人看得到）'), priceIn);
+    st.addEventListener('change', () => { priceBox.style.display = st.value === '已找到' ? '' : 'none'; });
+    modal(`更新進度：${w.item_name}`, h('div', {},
       h('label', { class: 'field' }, h('span', {}, '一句話給客人看（我的許願、許願牆都看得到）'), note),
       h('label', { class: 'field' }, h('span', {}, '狀態'), st),
-      h('div', { class: 'tiny muted' }, '找到了要報價，請到「許願報價與回覆」填價錢。')), [{
+      priceBox), [{
       label: '更新', primary: true,
       onClick: async (close) => {
-        await POST('/api/v1/wishes/progress', { wish_id: w.wish_id, note: note.value, status: st.value || null });
-        close(); toast('已更新尋找進度'); load().catch(fail);
+        if (st.value === '已找到' && !(Number(priceIn.value) > 0)) throw new Error('選「已找到」要填台幣單價');
+        await POST('/api/v1/wishes/progress', { wish_id: w.wish_id, note: note.value, status: st.value || null,
+          ...(st.value === '已找到' ? { price_twd: Number(priceIn.value) } : {}) });
+        close(); toast(st.value === '已找到' ? '已報價，客人可以下單了' : '已更新進度'); load().catch(fail);
       },
     }]);
   };

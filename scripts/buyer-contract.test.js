@@ -45,8 +45,10 @@ const env=(r)=>'ok' in r.json && 'data' in r.json && 'error' in r.json;
   r=await P('/broadcast/shout',{send_id:'BC-0913-001',qty:1}); ok('已截止 → 409 DEADLINE_PASSED', r.status===409 && r.json.error.code==='DEADLINE_PASSED');
   r=await P('/cart/update',{cart_id:bcCart,name:'改名'}); ok('喊單品項不能改內容 → 409 NOT_EDITABLE', r.json.error?.code==='NOT_EDITABLE');
   r=await P('/broadcast/waitlist',{send_id:'BC-0913-002',on:true}); ok('排候補', r.json.data.waitlisted===true);
-  r=await P('/cart/remove',{cart_id:bcCart}); ok('取消喊單 → 記棄單、餘量回補', r.json.data.shout_drops===1);
-  ok('餘量已回補', (await G('/home/summary')).json.data.broadcast.find(b=>b.send_id==='BC-0913-002').remaining===3);
+  // 2026-12-20（027）：確認過的品項鎖定，客人不能自己移除，要申請取消（店主同意才移除、餘量才補回）
+  r=await P('/cart/remove',{cart_id:bcCart}); ok('已確認的喊單不能自己移除 → 409 CART_LOCKED', r.status===409 && r.json.error?.code==='CART_LOCKED');
+  r=await P('/cart/cancel-request',{cart_id:bcCart,reason:'買錯了'}); ok('申請取消 → locked、cancel_status=requested（等店主處理，餘量還沒補回）', r.json.data.locked===true && r.json.data.cancel_status==='requested'
+    && (await G('/home/summary')).json.data.broadcast.find(b=>b.send_id==='BC-0913-002').remaining===0);
 
   console.log('\n【許願】');
   r=await P('/wishes/create',{src:'link',ref_url:'rakuten.co.jp/x'}); ok('連結不完整 → BAD_URL', r.json.error?.code==='BAD_URL');

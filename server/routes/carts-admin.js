@@ -22,8 +22,10 @@ const audit = require('../lib/audit');
 const price = require('../lib/price');
 const notify = require('../lib/notify');
 const storage = require('../lib/storage');
-const { link } = require('../lib/customer-notify');
+const customerNotify = require('../lib/customer-notify');
+const { link } = customerNotify;
 const { get, post, ok } = require('../lib/http');
+const drops = require('../lib/drops');
 const { cartShape, err, num, OCR_MAX_ATTEMPTS } = require('./buyer');
 
 const SOURCE_ZH = { image: '拍照下單', broadcast: '喊單 +1', text: '文字下單', wish: '許願', reorder: '再買一次' };
@@ -113,6 +115,85 @@ post('/api/v1/carts/quote', async ({ actor, body }) => {
   }
   const fresh = await db.one('SELECT c.*, m.nickname, m.member_no FROM cart_items c JOIN members m ON m.line_user_id = c.line_user_id WHERE c.cart_id = ?', c.cart_id);
   return ok({ ...cartShape(fresh), nickname: fresh.nickname, member_no: fresh.member_no || null, notified: first });
+});
+
+// ---- 取消申請（2026-12-20，027）-------------------------------------------
+//
+// 客人確認過的品項（已經在採買清單上）要取消，得由店主同意或拒絕。只有店主能看、能處理。
+//   GET  /cart-cancels/list                       等處理的取消申請
+//   POST /cart-cancels/decide { cart_id, action: 'approve'|'reject', note? }
+// 同意：品項移除（採買清單的需求跟著扣掉）。喊單的話剩餘數量補回去，並且照舊算一次棄單
+//       （以前客人自己移除喊單就算棄單；鎖定之後改成店主同意取消時才算，規則不變）。
+//       小幫手已經現場買到的（掃標籤補登的品項），回應帶 bought: true 和提醒，退款或轉賣要店主自己處理。
+// 拒絕：可以寫原因，cancel_status 變 rejected，品項留在購物車。兩條路都會 LINE 通知客人。
+const BOUGHT_NOTE = '小幫手現場幫你買到了';
+const isBought = (c) => String(c.note || '').startsWith(BOUGHT_NOTE);
+const BOUGHT_HINT = '小幫手已經買了，同意後要自行處理退款或轉賣';
+
+function requireOwner(actor) {
+  if (!isOwner(actor)) throw err('FORBIDDEN', '取消申請只有店主能處理', 403);
+}
+
+async function cancelShape(r) {
+  const [x] = await storage.resolve([{ ...cartShape(r), image_url: r.image_url || null }], 'image_url');
+  return {
+    ...x, nickname: r.nickname, member_no: r.member_no || null, source_zh: SOURCE_ZH[r.source] || r.source,
+    reason: r.cancel_reason || null, requested_at: r.cancel_requested_at,
+    bought: isBought(r), bought_hint: isBought(r) ? BOUGHT_HINT : null,
+    subtotal_twd: r.price_twd === null ? null : Number(r.price_twd) * r.qty,
+  };
+}
+
+get('/api/v1/cart-cancels/list', async ({ actor }) => {
+  requireOwner(actor);
+  let rows = [];
+  try {
+    rows = await db.all(
+      `SELECT c.*, m.nickname, m.member_no FROM cart_items c JOIN members m ON m.line_user_id = c.line_user_id
+        WHERE c.cancel_status = 'requested' AND c.status = 'confirmed' ORDER BY c.cancel_requested_at`);
+  } catch (e) { if (e.code !== '42703') throw e; }   // 027 還沒跑：沒有申請
+  return ok(await Promise.all(rows.map(cancelShape)));
+});
+
+post('/api/v1/cart-cancels/decide', async ({ actor, body }) => {
+  requireOwner(actor);
+  const action = String(body.action || '');
+  if (!['approve', 'reject'].includes(action)) throw err('BAD_ACTION', 'action 要是 approve（同意）或 reject（拒絕）');
+  const note = body.note === undefined || body.note === null ? null : String(body.note).trim().slice(0, 200) || null;
+  const c = await db.one('SELECT c.*, m.nickname, m.member_no FROM cart_items c JOIN members m ON m.line_user_id = c.line_user_id WHERE c.cart_id = ?',
+    String(body.cart_id ?? ''));
+  if (!c) throw err('CART_NOT_FOUND', '找不到這個品項', 404);
+  if (c.cancel_status !== 'requested') throw err('NOT_REQUESTED', '這個品項沒有在等處理的取消申請', 409);
+  if (c.status !== 'confirmed') throw err('NOT_EDITABLE', '客人已經結帳或移除了這個品項', 409);
+  const bought = isBought(c);
+  let drop = null;
+  await db.tx(async () => {
+    if (action === 'approve') {
+      if (c.source === 'broadcast' && c.ref) {
+        await db.run('UPDATE broadcast SET remaining = remaining + ? WHERE send_id = ?', c.qty, c.ref);
+        const r = await db.run('UPDATE members SET shout_drops = shout_drops + 1 WHERE line_user_id = ? RETURNING shout_drops', c.line_user_id);
+        drop = Number(r.rows[0].shout_drops);
+      }
+      await db.run(`UPDATE cart_items SET status = 'removed', cancel_status = 'approved', cancel_decided_at = now(),
+                     cancel_decided_by = ?, cancel_note = ? WHERE cart_id = ?`, actor.line_user_id, note, c.cart_id);
+    } else {
+      await db.run(`UPDATE cart_items SET cancel_status = 'rejected', cancel_decided_at = now(),
+                     cancel_decided_by = ?, cancel_note = ? WHERE cart_id = ?`, actor.line_user_id, note, c.cart_id);
+    }
+  });
+  await audit.record({ actor: actor.line_user_id, action: `cart.cancel_${action}`, target: c.cart_id,
+    detail: { customer: c.line_user_id, name: c.name, qty: c.qty, note, bought }, result: 'ok' });
+  const text = action === 'approve'
+    ? `✅ 取消申請已同意\n\n「${c.name}」×${c.qty} 已經從購物車移除。\n\n查看購物車 👉\n${link('cart')}`
+    : `❌ 取消申請沒有通過\n\n「${c.name}」×${c.qty} 會照原本的安排幫你買。\n${note ? `店家說：${note}\n` : ''}`
+      + `\n有問題歡迎直接回覆這則訊息。\n\n查看購物車 👉\n${link('cart')}`;
+  const notified = await customerNotify.soft({ kind: 'cart_cancel', lineUserId: c.line_user_id,
+    payload: { cart_id: c.cart_id, ref: `${c.cart_id}:${action}:${Date.now()}`, path: 'cart', text } });
+  const fresh = await db.one('SELECT c.*, m.nickname, m.member_no FROM cart_items c JOIN members m ON m.line_user_id = c.line_user_id WHERE c.cart_id = ?', c.cart_id);
+  const lim = drop === null ? null : await drops.limit();
+  return ok({ ...(await cancelShape(fresh)), action, status: fresh.status, notified,
+    warning: action === 'approve' && bought ? BOUGHT_HINT : null,
+    ...(drop === null ? {} : { shout_drops: drop, drops_limit: lim, shout_suspended: drop >= lim }) });
 });
 
 module.exports = {};

@@ -48,6 +48,7 @@ const REQUIRED_TABLES = [
 const REQUIRED_COLUMNS = [
   { table: 'cart_items', column: 'ocr_attempts', migration: '006_ocr_pipeline.sql', feature: '拍照辨識領不到工作' },
   { table: 'members', column: 'member_no', migration: '007_member_no.sql', feature: '會員編號與後台成員管理' },
+  { table: 'cart_items', column: 'cancel_status', migration: '027_cart_cancel.sql', feature: '購物車確認後鎖定、申請取消（沒跑之前確認過的品項照舊可以自己移除）' },
   { table: 'procurements', column: 'item_key', migration: '026_proc_no_sku.sql', feature: '沒有貨號的品項（拍照／文字／喊單／許願轉單）上連線採買清單' },
   { table: 'helper_receipts', column: 'currency', migration: '025_receipt_currency.sql', feature: '小幫手請款的收據選台幣' },
   { table: 'members', column: 'recipient_name', migration: '024_recipient_name.sql', feature: '收件人姓名（客人資料、結帳、出貨申請）' },
