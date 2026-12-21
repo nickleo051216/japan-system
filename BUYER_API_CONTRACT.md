@@ -29,7 +29,7 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 | 401 | 未登入／token 失效 | `UNAUTHENTICATED` |
 | 403 | 無權限 | `SUSPENDED`（棄單達上限，預設 1 次）`FORBIDDEN` |
 | 404 | 找不到 | `NOT_FOUND` `CART_NOT_FOUND` `ORDER_NOT_FOUND` `STATEMENT_NOT_FOUND` |
-| 409 | 業務規則不允許 | `SOLD_OUT` `DEADLINE_PASSED` `NOT_EDITABLE` `NOT_CONFIRMED` `NOT_QUOTED` `NOT_SPLITTABLE` `ILLEGAL_TRANSITION` `ALREADY_PAID` `NICKNAME_TAKEN` `CART_LOCKED` `NOT_LOCKED` `CANCEL_REJECTED` |
+| 409 | 業務規則不允許 | `SOLD_OUT` `DEADLINE_PASSED` `NOT_EDITABLE` `NOT_CONFIRMED` `NOT_QUOTED` `NOT_SPLITTABLE` `ILLEGAL_TRANSITION` `ALREADY_PAID` `NICKNAME_TAKEN` `CART_LOCKED` `NOT_LOCKED` `CANCEL_REJECTED` `OCR_PENDING` `CANCEL_PENDING` |
 | 5xx | 伺服器錯誤 | `INTERNAL`（前台只對 5xx 與網路錯誤自動重試） |
 
 ---
@@ -205,7 +205,8 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
   - 輪詢照舊：`ocr_done == true`（＝`ocr_status` 不是 `pending`）就停。
 
 ### 7. `POST /cart/confirm`
-請求 `{ cart_ids: [] }` → 回 `{ confirmed: [] }`（只有 pending 的會被改）
+請求 `{ cart_ids: [] }` → 回 `{ confirmed: [], skipped: [] }`（只有 pending 的會被改）
+- **v2.4（2026-12-21）**：拍照下單 AI 還在辨識（`ocr_status: "pending"`）的不能確認。只送這一件 → `409 OCR_PENDING`「AI 還在辨識這張照片，好了再確認」；一次送好幾件 → 這幾件跳過，其他照常確認，`skipped: [{ cart_id, code: "OCR_PENDING", reason }]`。辨識失敗（`ocr_status: "failed"`）的照舊可以確認（待現場報價）。
 
 ### 8. `POST /cart/update`
 請求 `{ cart_id, name?, jpy_taxed?, qty?, note? }` → 重算 `price_twd`，狀態改 confirmed、信心改 high
@@ -287,6 +288,8 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 - 只能改自己的許願，別人的 → `404`。
 
 ### 18. `POST /orders/checkout`
+- **v2.4（2026-12-21）**：帶到的品項裡有 `cancel_status: "requested"`（申請取消、店家還沒處理）→ `409 CANCEL_PENDING`「有品項正在申請取消，等店家處理後再結帳」，`error.details.cart_ids` 列出是哪幾件。不會自動排除，訂單不成立。
+
 請求：
 ```json
 { "cart_ids": ["C-…"], "pickup": { "type": "cvs|home" },
@@ -460,6 +463,14 @@ BASE=https://<部署網址>/api/v1 node scripts/buyer-contract.test.js
 **47/47 通過 = 前台可直接接上。**
 
 ---
+
+## 4.2 v2.4 正式環境實測修正（2026-12-21）
+
+| # | 變更 | 端點 |
+|---|---|---|
+| 1 | AI 還在辨識的拍照品項不能確認：單件 → `409 OCR_PENDING`；多件 → 跳過，回應多 `skipped` | 7 |
+| 2 | 已經確認、還沒有價錢的拍照品項也會送去 AI 辨識（救回卡在「辨識中」的），辨識結果只填空的欄位（品名還是「拍照下單」、價錢空著），狀態不動 | 4（`ocr_status` 會從 pending 變 done） |
+| 3 | 申請取消中的品項不能結帳 → `409 CANCEL_PENDING`（`details.cart_ids`） | 18 |
 
 ## 4.3 v2.3 第 2 輪（2026-12-20，上傳鎖定＋許願池改版；027）
 

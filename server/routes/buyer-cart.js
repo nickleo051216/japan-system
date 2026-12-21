@@ -15,7 +15,7 @@ const drops = require('../lib/drops');
 const { now, uid } = require('../lib/ids');
 const { READABLE_SQL, PHOTO_PLACEHOLDER } = require('../lib/wish');
 const audit = require('../lib/audit');
-const { OCR_MAX_ATTEMPTS, PHOTO_ORDER_NAME, cartShape, bget, bpost, err, num } = require('./buyer');
+const { OCR_MAX_ATTEMPTS, PHOTO_ORDER_NAME, ocrState, looksLikeFile, cartShape, bget, bpost, err, num } = require('./buyer');
 const budget = require('../lib/wish-budget');
 const ocrHealth = require('../lib/ocr-health');
 const schema = require('../lib/schema');
@@ -128,12 +128,27 @@ bpost('/api/v1/cart/add-image', async ({ me, body }) => {
 
 bpost('/api/v1/cart/confirm', async ({ me, body }) => {
   const ids = Array.isArray(body.cart_ids) ? body.cart_ids.map(String) : [];
-  if (!ids.length) return ok({ confirmed: [] });
-  const res = await db.run(
+  if (!ids.length) return ok({ confirmed: [], skipped: [] });
+  // 2026-12-21（正式環境實測）：拍照下單 AI 還在辨識（還沒有品名、價錢）就按確認 →
+  // 品項鎖住、AI 再也不處理，客人一直看到「辨識中」。辨識中的先不給確認：
+  //   只確認這一件 → 409 OCR_PENDING；一次確認好幾件 → 這幾件跳過，其他照常，回應帶 skipped。
+  // 辨識失敗（試滿 5 次或逾時）的照舊可以確認，變成「待現場報價」，由店家報價。
+  const rows = await db.all(
+    `SELECT * FROM cart_items WHERE line_user_id = ? AND status = 'pending' AND cart_id = ANY(?::text[])`, me.line_user_id, ids);
+  const reading = rows.filter((r) => ocrState(r) === 'pending');
+  if (reading.length && ids.length === 1) {
+    throw err('OCR_PENDING', 'AI 還在辨識這張照片，好了再確認', 409);
+  }
+  const skip = new Set(reading.map((r) => r.cart_id));
+  const go = rows.filter((r) => !skip.has(r.cart_id)).map((r) => r.cart_id);
+  const res = go.length ? await db.run(
     `UPDATE cart_items SET status = 'confirmed'
       WHERE line_user_id = ? AND status = 'pending' AND cart_id = ANY(?::text[])
-      RETURNING cart_id`, me.line_user_id, ids);
-  return ok({ confirmed: res.rows.map((r) => r.cart_id) });
+      RETURNING cart_id`, me.line_user_id, go) : { rows: [] };
+  return ok({
+    confirmed: res.rows.map((r) => r.cart_id),
+    skipped: reading.map((r) => ({ cart_id: r.cart_id, code: 'OCR_PENDING', reason: 'AI 還在辨識這張照片，好了再確認' })),
+  });
 });
 
 // ---- 8 修改品項 ------------------------------------------------------------
@@ -757,7 +772,8 @@ post('/api/v1/ocr/pending', async ({ body, req }) => {
       WHERE cart_id IN (
         SELECT cart_id FROM cart_items
          WHERE source = 'image' AND ai_confidence = 'low' AND price_twd IS NULL
-           AND status = 'pending' AND image_url IS NOT NULL AND ocr_attempts < ?
+           -- 2026-12-21：已經確認、還沒進訂單的也撈（以前確認了 AI 就不再處理，卡在「辨識中」）
+           AND status IN ('pending','confirmed') AND image_url IS NOT NULL AND ocr_attempts < ?
            AND (ocr_claimed_at IS NULL OR ocr_claimed_at < now() - (? || ' minutes')::interval)
          ORDER BY created_at LIMIT ? FOR UPDATE SKIP LOCKED)
       RETURNING cart_id, line_user_id, file_name, image_url, name, created_at, ocr_attempts`,
@@ -868,7 +884,9 @@ post('/api/v1/ocr/result', async ({ body, req }) => {
     return ok({ cart_id: cartId, applied: false, reason: '客人已自行確認，不覆蓋' });
   }
 
-  const name = String(body.name ?? '').trim() || row.name;
+  // 2026-12-21：只填空的欄位（品名還是「拍照下單」、價錢還空著），跟上架照片同一套規則。
+  // 客人已經確認（confirmed）的品項也一樣：狀態不動、只補空的。
+  const name = looksLikeFile(row.name) || row.name === PHOTO_ORDER_NAME ? (String(body.name ?? '').trim() || row.name) : row.name;
   const jpy = body.jpy_taxed === undefined || body.jpy_taxed === null || body.jpy_taxed === ''
     ? null : Number(body.jpy_taxed);
   if (jpy !== null && (!Number.isFinite(jpy) || jpy <= 0)) throw err('BAD_QTY', '日幣金額不正確');
@@ -881,8 +899,8 @@ post('/api/v1/ocr/result', async ({ body, req }) => {
   // 售價：讀到台幣就用台幣；只讀到日幣就後端查表換算；兩個都沒有就留空。
   // 回寫過就離開佇列（次數直接記滿）：AI 說「認不出來」也是一個答案，
   // 再送去辨識只會花錢得到同一句話，前台也會一直停在「辨識中」。
-  const jpyOut = twd !== null ? null : jpy;
-  const priceOut = twd !== null ? twd : await price.twdOf(jpy);
+  const jpyOut = num(row.jpy_taxed) ?? (twd !== null ? null : jpy);
+  const priceOut = num(row.price_twd) ?? (twd !== null ? twd : await price.twdOf(jpy));
   await db.run(
     `UPDATE cart_items SET name = ?, name_ja = ?, jpy_taxed = ?, price_twd = ?,
                            ai_confidence = ?, note = ?, ocr_attempts = GREATEST(ocr_attempts, ?)

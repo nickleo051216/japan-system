@@ -89,7 +89,7 @@ get('/api/v1/dashboard/summary', async ({ actor, query }) => {
   // 取消申請（027）：只有店主能處理，所以只放進店主的「今天要處理」
   if (actor && actor.role === 'owner') {
     try {
-      const cc = Number((await db.one("SELECT count(*) AS n FROM cart_items WHERE cancel_status = 'requested' AND status = 'confirmed'")).n);
+      const cc = Number((await db.one("SELECT count(*) AS n FROM cart_items WHERE cancel_status = 'requested' AND status IN ('confirmed','ordered')")).n);
       if (cc) todo.push({ urgency: 1, kind: 'cart_cancel', title: `${cc} 筆取消申請等你處理`, body: '客人確認過的品項想取消（已在採買清單上）', link: '#/board?f=cancel' });
     } catch { /* 027 還沒跑 */ }
   }

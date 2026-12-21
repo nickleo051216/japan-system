@@ -327,4 +327,4 @@ bget('/api/v1/home/summary', async ({ me }) => {
   });
 });
 
-module.exports = { OCR_MAX_ATTEMPTS, PHOTO_ORDER_NAME, cartShape, orderShape, memberShape, statementShape, bget, bpost, err, num, int };
+module.exports = { OCR_MAX_ATTEMPTS, PHOTO_ORDER_NAME, ocrState, looksLikeFile, cartShape, orderShape, memberShape, statementShape, bget, bpost, err, num, int };

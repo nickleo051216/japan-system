@@ -166,8 +166,11 @@ export async function render(root, ctx) {
         h('div', { class: 'tiny muted' }, `${r.nickname}${r.member_no ? `（${r.member_no}）` : ''}・${r.source_zh}${r.subtotal_twd != null ? `・${nt(r.subtotal_twd)}` : ''}`),
         h('div', { class: 'tiny' }, '原因：' + (r.reason || '（沒寫）')),
         r.bought ? h('div', { class: 'banner warn', style: 'margin-top:8px' }, r.bought_hint) : null,
+        // 2026-12-21：已經結帳進訂單的（修好之前留下的），要到訂單管理移除那一項；這裡只能拒絕
+        r.ordered ? h('div', { class: 'banner warn', style: 'margin-top:8px' }, r.ordered_hint,
+          r.order_id ? h('div', {}, h('a', { href: `#/orders?q=${encodeURIComponent(r.order_id)}` }, `打開訂單 ${r.order_id} →`)) : null) : null,
         h('div', { class: 'row', style: 'gap:8px;margin-top:10px' },
-          h('button', { class: 'btn primary sm', type: 'button', onClick: () => modal('同意取消？', h('p', { class: 'small', style: 'margin:0' },
+          r.ordered ? null : h('button', { class: 'btn primary sm', type: 'button', onClick: () => modal('同意取消？', h('p', { class: 'small', style: 'margin:0' },
             `「${r.name}」×${r.qty} 會從 ${r.nickname} 的購物車移除，並 LINE 通知客人。`, r.bought ? h('br') : null, r.bought ? r.bought_hint : null), [
             { label: '取消', onClick: (close) => close() },
             { label: '同意取消', primary: true, onClick: async (close) => { await decide('approve'); close(); toast('已同意，已通知客人'); load(); } },
