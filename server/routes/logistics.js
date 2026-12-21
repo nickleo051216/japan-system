@@ -69,8 +69,9 @@ bget('/api/v1/logistics/config', async () => {
 
 async function mapInit({ me, body }) {
   const s = await requireActive();
+  if (lg.endedBrand(body.brand || body.subtype)) throw err('BRAND_ENDED', lg.ENDED_MSG, 409);
   const subtype = lg.subtypeOf(body.brand || body.subtype);
-  if (!subtype) throw err('BAD_BRAND', '超商只能是 7-11、全家、萊爾富、OK');
+  if (!subtype) throw err('BAD_BRAND', '超商只能是 7-11、全家、萊爾富');
   if (!s.brands.includes(subtype)) throw err('BRAND_OFF', `店家目前沒有開放 ${lg.BRANDS[subtype].brand} 取貨`, 409);
   // 回跳：return_url（完整網址，要在白名單裡）或 return_to（代號）
   let returnTo;
@@ -176,8 +177,9 @@ post('/api/v1/settings/logistics', async ({ actor, body }) => {
     next.logistics_env = String(body.env);
   }
   if (body.brands !== undefined) {
+    if (Array.isArray(body.brands) && body.brands.some(lg.endedBrand)) throw err('BRAND_ENDED', lg.ENDED_MSG);
     const list = Array.isArray(body.brands) ? body.brands.map(lg.subtypeOf) : null;
-    if (!list || list.some((x) => !x)) throw err('BAD_BRANDS', '超商只能是 7-11、全家、萊爾富、OK');
+    if (!list || list.some((x) => !x)) throw err('BAD_BRANDS', '超商只能是 7-11、全家、萊爾富');
     if (!list.length) throw err('BAD_BRANDS', '至少要開一家超商');
     next.logistics_brands = JSON.stringify(lg.SUBTYPES.filter((s) => list.includes(s)));
   }
@@ -265,6 +267,7 @@ function checkUnit(orders, member, s) {
   }
   const dest = destOf(orders[0], member);
   if (!dest) return fail('NO_MAP_STORE', `${ids[0]} 的門市不是用綠界地圖選的（請客人重新用地圖選門市，或手動出貨）`);
+  if (!lg.BRANDS[dest.subtype]) return fail('BRAND_ENDED', `${ids[0]}：${lg.ENDED_MSG}（請客人重新用地圖選門市）`);
   if (!s.brands.includes(dest.subtype)) return fail('BRAND_OFF', `${lg.BRANDS[dest.subtype] ? lg.BRANDS[dest.subtype].brand : dest.subtype} 取貨沒有開放`);
   const receiver = String(orders[0].recipient_name || member.recipient_name || member.display_name || '').trim();
   if (!lg.nameOk(receiver)) return fail('BAD_RECIPIENT_NAME', `收件人「${receiver || '（空白）'}」不符合綠界規則：${lg.NAME_RULE}`);
@@ -503,10 +506,14 @@ async function applyEvent(ship, { code, msg, statusDate = '', source, rawParams 
     }
   });
   if (!moved) {
-    // 門市關轉（店家要重選門市）之類的：不在階段裡，但店主要知道
-    if (/關轉|閉店|重選|門市異動/.test(String(msg || ''))) {
-      await ownerNotify.alert({ kind: 'logistics', title: `${ship.order_ids.join('、')} 的取貨門市有異動`, body: `綠界：${msg}`,
-        target: ship.logistics_id, ref: `store:${ship.logistics_id}:${code}` });
+    // 遺失、門市關轉、賣家逾期未寄、包裝異常、建立失敗、訂單取消：訂單不動，但要推給店主處理
+    if (category === 'exception') {
+      const who = await db.one('SELECT nickname FROM members WHERE line_user_id = ?', ship.line_user_id);
+      await ownerNotify.alert({ kind: 'logistics', title: `${ship.order_ids.join('、')}：${lg.exceptionLabel(code)}`,
+        body: `${(who && who.nickname) || '客人'}・${(lg.BRANDS[ship.subtype] || {}).brand || ''} ${ship.receiver_store_name || ''}\n綠界（${code}）：${msg || ''}`,
+        target: ship.logistics_id, ref: `exception:${ship.logistics_id}:${code}` });
+      await audit.record({ actor: 'ecpay-logistics', action: 'logistics.status', target: ship.logistics_id,
+        detail: { code: String(code), category, source, order_ids: ship.order_ids }, result: 'warn' });
     }
     return { duplicate: false, category };
   }

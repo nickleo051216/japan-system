@@ -3886,7 +3886,8 @@ const login = async (id) =>
     const off = (await W('POST', '/api/v1/logistics/map-init', { body: { brand: '7-11' } })).json;
     check('物流沒開 → 開地圖 409 LOGISTICS_OFF', off.error?.code === 'LOGISTICS_OFF', off.error);
     const st0 = (await api('GET', '/api/v1/settings/logistics', { token: owner })).json.data;
-    check('物流設定頁：029 已跑、四家超商、沒有取貨期限設定（照綠界）、有回傳網址', st0.ready === true && st0.all_brands.length === 4
+    check('物流設定頁：029 已跑、三家超商（OK 已停止服務）、沒有取貨期限設定（照綠界）、有回傳網址', st0.ready === true
+      && st0.all_brands.map((b) => b.brand).join() === '7-11,全家,萊爾富'
       && st0.pickup_days === undefined && st0.reply_urls?.status === 'https://smoke.example/api/v1/logistics/status-reply', st0);
     check('物流設定只有店主能看', (await api('GET', '/api/v1/settings/logistics', { token: helper })).status === 403);
 
@@ -3907,6 +3908,8 @@ const login = async (id) =>
     check('寄件人姓名不符合綠界規則 → BAD_SENDER_NAME', (await LS({ sender_name: 'Zhou1' })).json.error?.code === 'BAD_SENDER_NAME');
     check('寄件人手機格式錯 → BAD_SENDER_PHONE', (await LS({ sender_cellphone: '12345' })).json.error?.code === 'BAD_SENDER_PHONE');
     check('一家超商都不開 → BAD_BRANDS', (await LS({ brands: [] })).json.error?.code === 'BAD_BRANDS');
+    const okSet = (await LS({ brands: ['UNIMARTC2C', 'OKMARTC2C'] })).json.error;
+    check('設定裡還勾 OK → BRAND_ENDED（OK 超商 C2C 2026/7/1 停止服務）', okSet?.code === 'BRAND_ENDED' && /2026\/7\/1/.test(okSet.message), okSet);
     const on = (await LS({ sender_name: '周小姐', sender_cellphone: '0912-345-678', brands: ['UNIMARTC2C', '全家'], enabled: true })).json.data;
     check('填好寄件人、只開 7-11 和全家 → 物流開啟', on.enabled === true && on.sender_cellphone === '0912345678'
       && JSON.stringify(on.brands) === JSON.stringify(['UNIMARTC2C', 'FAMIC2C']), on);
@@ -3916,6 +3919,8 @@ const login = async (id) =>
     check('買家 config：enabled、兩家超商、收件人姓名規則', cfg1.enabled && cfg1.brands.map((b) => b.brand).join() === '7-11,全家' && /中文 2～5/.test(cfg1.receiver_name_rule), cfg1);
 
     // ---- 電子地圖 ----
+    const okMap = (await W('POST', '/api/v1/logistics/map-init', { body: { brand: 'OK' } })).json.error;
+    check('前台還送 OK → 409 BRAND_ENDED、講清楚已停止服務', okMap?.code === 'BRAND_ENDED' && /停止服務/.test(okMap.message), okMap);
     check('沒開放的萊爾富 → 409 BRAND_OFF', (await W('POST', '/api/v1/logistics/map-init', { body: { brand: '萊爾富' } })).json.error?.code === 'BRAND_OFF');
     check('回跳頁不在白名單 → BAD_RETURN_TO', (await W('POST', '/api/v1/logistics/map-init', { body: { brand: '7-11', return_to: 'https://evil.example' } })).json.error?.code === 'BAD_RETURN_TO');
     const mi = (await W('POST', '/api/v1/logistics/map-init', { body: { brand: '7-11', return_to: 'checkout' } })).json.data;
@@ -4118,6 +4123,19 @@ const login = async (id) =>
     const ownerPush = await sqlq("SELECT count(*)::int AS n FROM notification_outbox WHERE kind = 'owner_alert' AND payload->>'alert_kind' = 'logistics'");
     check('逾期未取（2074）→ 後台通知＋推 LINE 給店主（一定推）', ownerLg.length === 1 && /沒有取貨／已退回/.test(ownerLg[0].title) && ownerPush[0].n >= 1, { ownerLg, ownerPush });
     check('退回的單不會被「出貨滿 N 天自動結案」', (await sqlq('SELECT status FROM logistics_shipments WHERE logistics_id = $1', [r4.logistics_id]))[0].status === 'returned');
+    // 綠界物流貨態代碼表（總指揮 2026-12-21 核對）：每一類至少一個代碼
+    const catOk = [['2068', 'shipped'], ['3024', 'shipped'], ['2001', 'info'], ['3001', 'info'], ['3029', 'arrived'], ['2098', 'arrived'],
+      ['3022', 'picked_up'], ['2065', 'returned'], ['2085', 'returned'], ['4002', 'returned'], ['7035', 'returned'],
+      ['2042', 'exception'], ['2037', 'exception'], ['7013', 'exception'], ['2048', 'exception'], ['4444', 'exception'], ['9999', 'exception'],
+      ['1234', 'info']].map(([c, want]) => [c, want, lgLib.categorize(c, '')]);
+    check('代碼對照：寄件 2068/3024、到門市 3029/2098、取件 3022、退回 2065/2085/4002/7035、異常 2042/2037/7013/2048/4444/9999；2001、3001 不再算寄件',
+      catOk.every(([, want, got]) => want === got), catOk.filter(([, w, g]) => w !== g));
+    const before7 = (await sqlq('SELECT status FROM logistics_shipments WHERE logistics_id = $1', [r0.logistics_id]))[0].status;
+    const lostR = await statusReply({ AllPayLogisticsID: r0.allpay_logistics_id, MerchantTradeNo: r0.logistics_id, RtnCode: '2042', RtnMsg: '商品遺失' });
+    const lostN = await sqlq("SELECT title FROM notifications WHERE audience = 'owner' AND kind = 'logistics' AND target = $1 AND title LIKE '%遺失%'", [r0.logistics_id]);
+    check('異常（2042 遺失）→ 1|OK、通知店主「包裹遺失」、寄件單和訂單狀態都不動', lostR === '1|OK' && lostN.length === 1
+      && (await sqlq('SELECT status FROM logistics_shipments WHERE logistics_id = $1', [r0.logistics_id]))[0].status === before7
+      && (await sqlq('SELECT status FROM orders WHERE order_id = $1', [wOrder.order_id]))[0].status === '已送達', lostN);
     const unknownShip = await statusReply({ AllPayLogisticsID: '99999999', MerchantTradeNo: 'LGNOTOURS0000000001', RtnCode: '2068', RtnMsg: 'x' });
     check('驗得過、但不是我們建的物流單 → 1|OK（綠界不會一直重送）', unknownShip === '1|OK');
 

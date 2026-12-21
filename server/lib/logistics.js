@@ -37,8 +37,6 @@ const BRANDS = {
     track: 'https://fmec.famiport.com.tw/FP_Entrance/QueryBox' },
   HILIFEC2C: { brand: '萊爾富', label: '萊爾富店到店', print: '/Express/PrintHILIFEC2COrderInfo', needsValidation: false,
     track: 'https://www.hilife.com.tw/serviceInfo_search.aspx' },
-  OKMARTC2C: { brand: 'OK', label: 'OK 超商店到店', print: '/Express/PrintOKMARTC2COrderInfo', needsValidation: false,
-    track: 'https://ecservice.okmart.com.tw/Tracking/Search' },
 };
 const SUBTYPES = Object.keys(BRANDS);
 
@@ -48,8 +46,18 @@ function subtypeOf(v) {
   if (BRANDS[s.toUpperCase()]) return s.toUpperCase();
   const lower = s.toLowerCase().replace(/[\s-]/g, '');
   const alias = { '711': 'UNIMARTC2C', '7eleven': 'UNIMARTC2C', unimart: 'UNIMARTC2C', '全家': 'FAMIC2C', family: 'FAMIC2C',
-    familymart: 'FAMIC2C', fami: 'FAMIC2C', '萊爾富': 'HILIFEC2C', hilife: 'HILIFEC2C', ok: 'OKMARTC2C', okmart: 'OKMARTC2C', 'ok超商': 'OKMARTC2C' };
+    familymart: 'FAMIC2C', fami: 'FAMIC2C', '萊爾富': 'HILIFEC2C', hilife: 'HILIFEC2C' };
   return alias[lower] || null;
+}
+
+/**
+ * 已經停止服務的品牌（綠界物流貨態代碼表異動歷程 2026-06-04：OK 超商 C2C 於 2026/7/1 終止服務）。
+ * 前台、舊設定、舊會員資料還帶 OK 的 → 回這句話（BRAND_ENDED），不要當成一般的「沒開放」。
+ */
+const ENDED_MSG = 'OK 超商店到店已在 2026/7/1 停止服務，請改選 7-11、全家或萊爾富';
+function endedBrand(v) {
+  const lower = String(v || '').trim().toLowerCase().replace(/[\s-]/g, '');
+  return ['okmartc2c', 'ok', 'okmart', 'ok超商', 'ok便利商店'].includes(lower);
 }
 
 // ---- 檢查碼（CheckMacValue，物流是 MD5）------------------------------------
@@ -384,23 +392,51 @@ function printForms(creds, rows) {
 
 // ---- 物流狀態代碼 → 我們的階段 ---------------------------------------------------
 //
-// 綠界每家超商的狀態代碼不一樣（7-11 是 20xx、全家是 30xx…）。下面是常見的幾個；
-// 對不到代碼時再看綠界給的中文（RtnMsg）判斷。都對不到的記成 info（只留紀錄，不動訂單）。
-// ⚠️ 代碼清單要用綠界正式文件的「物流狀態代碼表」再核對一次（交接檔有記）。
+// 依綠界官方「物流貨態代碼表」（developers.ecpay.com.tw/logistics_status/，異動歷程最新 2026-11-11），
+// 總指揮 2026-12-21 核對。7-11 是 20xx、全家是 30xx、萊爾富混用，另有 4xxx／5xxx／7xxx／9999 的共用代碼。
+//   shipped    賣家已寄件／物流中心驗收 → 訂單已出貨
+//   arrived    包裹到取件門市（含重新配達）→ 通知客人取貨
+//   picked_up  客人取件 → 訂單已送達
+//   returned   逾期未領、退回、銷毀 → 通知店主
+//   exception  遺失、門市關轉、賣家逾期未出貨、包裝異常、建立失敗、訂單取消 → 通知店主，訂單不動
+// 對不到代碼時再看綠界給的中文（RtnMsg）判斷；都對不到的記成 info（只留紀錄，不動訂單）。
 
+const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => String(a + i));
 const CODE_MAP = {
-  shipped: ['2068', '2030', '2001', '3024', '3032', '3001'],      // 賣家已到門市寄件／物流中心驗收
-  arrived: ['2063', '2073', '3018'],                              // 商品配達取貨門市
-  picked_up: ['2067', '3022'],                                    // 消費者成功取件
-  returned: ['2074', '2072', '2069', '3019', '3020', '3025', '2070'], // 逾期未取、退貨、退回
+  shipped: ['2068', '2030', '3024', '3032'],
+  arrived: ['2063', '2073', '3018', '3029', '2098'],
+  picked_up: ['2067', '3022'],
+  returned: ['2074', '2072', '2069', '2070', '3019', '3020', '3025',
+    '2065', '2075', '2076', '2077', '2078', ...range(2079, 2089), '2092', '2093', '3021', '3023', '4002', '7035'],
+  exception: ['2042', '7006', '7007', '7018', '7020', '5002',          // 遺失
+    '2037', '2104', '7011', '7032', '2016', '2026',                    // 門市關轉，請重選門市
+    '7013', '2036',                                                    // 超過驗收期限，賣家未出貨
+    '2048', '2061', '2094', '5009', '7008', '7009', '7010', '7016', '2033', '2034', // 包裝或包裹異常
+    '4444',                                                            // 建立失敗
+    '9999'],                                                           // 訂單取消
 };
+
+/** exception 的細項（給店主看的標題）。 */
+const EXCEPTION_KIND = {
+  lost: [['2042', '7006', '7007', '7018', '7020', '5002'], '包裹遺失'],
+  store: [['2037', '2104', '7011', '7032', '2016', '2026'], '取件門市關轉，要請客人重選門市'],
+  overdue: [['7013', '2036'], '超過驗收期限，賣家還沒寄件'],
+  package: [['2048', '2061', '2094', '5009', '7008', '7009', '7010', '7016', '2033', '2034'], '包裝或包裹異常'],
+  failed: [['4444'], '綠界建立物流單失敗'],
+  cancelled: [['9999'], '物流訂單已取消'],
+};
+function exceptionLabel(code) {
+  for (const [list, label] of Object.values(EXCEPTION_KIND)) if (list.includes(String(code))) return label;
+  return '物流異常';
+}
 
 function categorize(code, msg) {
   const c = String(code || '');
   for (const [cat, list] of Object.entries(CODE_MAP)) if (list.includes(c)) return cat;
   const m = String(msg || '');
   if (/取件成功|成功取件|已取件|取貨成功|已取貨/.test(m)) return 'picked_up';
-  if (/退回|退貨|未取|逾期/.test(m)) return 'returned';
+  if (/遺失|關轉|閉店|重選門市|異常|破損/.test(m)) return 'exception';
+  if (/退回|退貨|未取|未領|逾期|銷毀/.test(m)) return 'returned';
   if (/配達|到店|已到門市|到達門市|抵達門市/.test(m)) return 'arrived';
   if (/寄件|收件|驗收成功|物流中心/.test(m)) return 'shipped';
   return 'info';
@@ -435,5 +471,5 @@ module.exports = {
   MAP_TTL_MS, mapSig, mapSigOk, RETURN_TO, returnUrl, returnUrlAllowed, failMsg, mapForm,
   NAME_RULE, nameOk, cellOk,
   create, query, verifyCredentials, printForms,
-  CODE_MAP, categorize, RANK, BUYER_STATUS, STATUS_ZH,
+  CODE_MAP, categorize, exceptionLabel, RANK, BUYER_STATUS, STATUS_ZH, ENDED_MSG, endedBrand,
 };

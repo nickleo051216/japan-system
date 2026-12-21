@@ -71,7 +71,9 @@ async function logisticsCheck(me, recipientIn) {
   const s = await logistics.active();
   if (!s) return null;
   if (!me.cvs_map_at || !me.cvs_subtype || !me.cvs_store_id || !s.brands.includes(me.cvs_subtype)) {
-    throw Object.assign(err('PICKUP_INCOMPLETE', '超商取貨請用地圖選門市'), { details: { missing: ['store'], map_required: true } });
+    // OK 超商 C2C 已停止服務（2026/7/1）：舊會員資料還是 OK 的，講清楚原因
+    const msg = logistics.endedBrand(me.cvs_subtype) ? logistics.ENDED_MSG : '超商取貨請用地圖選門市';
+    throw Object.assign(err('PICKUP_INCOMPLETE', msg), { details: { missing: ['store'], map_required: true } });
   }
   const name = String(recipientIn || me.recipient_name || me.display_name || '').trim();
   if (!logistics.nameOk(name)) {
