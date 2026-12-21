@@ -3219,6 +3219,87 @@ const login = async (id) =>
       && bd.amount_lock?.code === 'ORDER_BILLED' && bd.amount_lock.reason.includes(stmt.statement_id), [pd.amount_lock, bd.amount_lock]);
     }
 
+    {
+    section('2026-12-21 後台商品照片破圖：拍照下單的照片要簽名才給前台');
+    const sqlp = async (q, args = []) => {
+      const { Client } = require('pg');
+      const c = new Client({ connectionString: databaseUrl }); await c.connect();
+      try { return (await c.query(q, args)).rows; } finally { await c.end(); }
+    };
+    // 用一張真的上傳過的拍照下單照片（Storage 裡真的有檔案，才簽得出網址）
+    const REF = (await sqlp("SELECT image_url FROM cart_items WHERE image_url LIKE 'storage:%' ORDER BY created_at DESC LIMIT 1"))[0]?.image_url;
+    check('（前置）有一張拍照下單的照片（storage: 參照）', !!REF, REF);
+    const pk = (await api('GET', '/api/v1/packing/list', { token: packer })).json.data;
+    check('（前置）理貨頁有單', pk.length > 0);
+    const target = pk[0];
+    await sqlp('UPDATE order_items SET sku = NULL, source_image_url = $1 WHERE item_id = $2', [REF, target.items[0].item_id]);
+    const signed = (u) => typeof u === 'string' && /^https?:\/\//.test(u) && !u.startsWith('storage:');
+    const pk2 = (await api('GET', '/api/v1/packing/list', { token: packer })).json.data.find((o) => o.order_id === target.order_id);
+    const it = pk2.items.find((i) => i.item_id === target.items[0].item_id);
+    check('packing/list：image_url 是簽名網址（不是 storage:）', signed(it.image_url) && !String(it.source_image_url || '').startsWith('storage:'), it);
+    const dt0 = (await api('GET', `/api/v1/orders/detail?order_id=${target.order_id}`, { token: owner })).json.data;
+    const it2 = dt0.items.find((i) => i.item_id === target.items[0].item_id);
+    check('orders/detail：image_url 是簽名網址，source_image_url 也不會漏出 storage:', signed(it2.image_url) && !String(it2.source_image_url || '').startsWith('storage:'), it2);
+    const srs = (await api('GET', '/api/v1/ship-requests/admin-list', { token: owner })).json.data;
+    const sr = srs.find((r) => r.orders.some((o) => o.items.length));
+    if (sr) {
+      const o0 = sr.orders.find((o) => o.items.length);
+      await sqlp('UPDATE order_items SET source_image_url = $1 WHERE item_id = $2', [REF, o0.items[0].item_id]);
+      const sr2 = (await api('GET', '/api/v1/ship-requests/admin-list', { token: owner })).json.data.find((r) => r.request_id === sr.request_id);
+      const it3 = sr2.orders.find((o) => o.order_id === o0.order_id).items.find((i) => i.item_id === o0.items[0].item_id);
+      check('ship-requests/list：image_url 是簽名網址、沒有 source_image_url', signed(it3.image_url) && !('source_image_url' in it3), it3);
+    } else check('（前置）有出貨申請可以測照片', false, srs.length);
+    const leak = JSON.stringify([(await api('GET', '/api/v1/orders/list', { token: owner })).json.data, pk2, dt0]);
+    check('後台訂單清單、理貨、明細的回應都不含 "storage:"', !leak.includes('"storage:'), leak.match(/"storage:[^"]*"/));
+    const bo = JSON.stringify((await B('GET', '/api/v1/orders/list')).json.data);
+    check('買家 /orders/list 不含 "storage:"', !bo.includes('"storage:'));
+    }
+
+    {
+    section('2026-12-21 營運總覽的連結：每一個都要連到真的頁面、真的認得的參數');
+    const read = (f) => require('fs').readFileSync(path.join(ROOT, 'web', f), 'utf8');
+    const routes = new Set([...read('app.js').matchAll(/path: '([a-z-]+)'/g)].map((m) => m[1]));
+    const boardF = new Set([...read('views/board.js').matchAll(/\{ key: '([a-z_]+)', label/g)].map((m) => m[1]));
+    const wishTabs = new Set([...read('views/wishes.js').matchAll(/\{ key: '([^']+)', q:/g)].map((m) => m[1]));
+    const srTabs = new Set((read('views/ship-requests.js').match(/const TABS = \[([^\]]*)\]/) || ['', ''])[1].match(/'[^']+'/g)?.map((x) => x.slice(1, -1)) || []);
+    const helperTabs = new Set(['我的採買', '請款', '請款審核']);
+    const ORDER_ST = new Set((read('views/orders.js').match(/const STATUSES = \[([^\]]*)\]/)[1].match(/'[^']+'/g) || []).map((x) => x.slice(1, -1)));
+    const STMT_ST = new Set(['待付款', '待官方確認', '已核對']);
+    const legal = {
+      board: { f: (v) => boardF.has(v), only: (v) => v === 'photo', batch: () => true },
+      orders: { status: (v) => v.split(',').every((x) => ORDER_ST.has(x)), unpaid: (v) => v === '1', batch: () => true, q: () => true },
+      wishes: { tab: (v) => wishTabs.has(v) },
+      statements: { status: (v) => STMT_ST.has(v) },
+      helper: { tab: (v) => helperTabs.has(v) },
+      'ship-requests': { tab: (v) => srTabs.has(v) },
+    };
+    // 讓每一種待辦都出現：缺貨、部分買到、取消申請的店主通知、AI 辨識燈號等
+    const dash = (await api('GET', '/api/v1/dashboard/summary', { token: owner })).json.data;
+    const links = [...new Set([...JSON.stringify(dash).matchAll(/"link":"(#\/[^"]*)"/g)].map((m) => m[1]))];
+    const bad = [];
+    for (const l of links) {
+      const [p, qs = ''] = l.slice(2).split('?');
+      if (!routes.has(p)) { bad.push([l, '沒有這個頁面']); continue; }
+      for (const [k, v] of new URLSearchParams(qs)) {
+        const ok = legal[p] && legal[p][k];
+        if (!ok || !ok(v)) bad.push([l, `${p} 不認得 ${k}=${v}`]);
+      }
+    }
+    check(`總覽的 ${links.length} 個連結都連到存在的頁面、參數都合法`, links.length >= 8 && bad.length === 0, bad);
+    check('沒有自己連自己（#/dashboard）', !links.some((l) => l.startsWith('#/dashboard')), links);
+    check('「待收款」待辦 → #/orders?unpaid=1（帶團號）',
+      !dash.todo.some((t) => t.kind === 'unpaid') || dash.todo.filter((t) => t.kind === 'unpaid').every((t) => /^#\/orders\?unpaid=1(&batch=|$)/.test(t.link)), dash.todo.filter((t) => t.kind === 'unpaid'));
+    const kindLink = Object.fromEntries(dash.todo.filter((t) => t.notif_id).map((t) => [t.kind, t.link]));
+    check('店主通知依種類分流：取消申請 → f=cancel、缺貨／部分 → f=issue',
+      Object.entries(kindLink).every(([k, l]) => l === (k === 'cart_cancel' ? '#/board?f=cancel' : '#/board?f=issue')) && Object.keys(kindLink).length > 0, kindLink);
+    const unpaidTodo = dash.todo.find((t) => t.kind === 'unpaid');
+    if (unpaidTodo) {
+      const n = Number(unpaidTodo.title.match(/^(\d+)/)[1]);
+      const list = (await api('GET', '/api/v1/orders/list?' + unpaidTodo.link.split('?')[1], { token: owner })).json.data;
+      check('「N 張訂單待收款」的 N 跟點進去的筆數一樣', list.length === n, [n, list.length]);
+    }
+    }
+
     // 「還沒開團」只會發生在全新的資料庫（示範資料一定有團），所以另開一個空的資料庫測。
     section('還沒開團：開喊單順便開團（全新資料庫）');
     const FRESH_PORT = PORT + 8;

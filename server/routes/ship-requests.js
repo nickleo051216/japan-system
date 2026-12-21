@@ -23,6 +23,7 @@
  * 只有店主能審核：會動到運費和訂單金額。
  */
 const db = require('../lib/db');
+const storage = require('../lib/storage');
 const auth = require('../lib/auth');
 const audit = require('../lib/audit');
 const notify = require('../lib/notify');
@@ -236,6 +237,9 @@ get('/api/v1/ship-requests/admin-list', async ({ actor, query }) => {
     const items = await db.all(
       `SELECT item_id, order_id, name, qty, item_status, unit_price_twd, source_image_url, size
          FROM order_items WHERE order_id = ANY(?::text[]) ORDER BY item_id`, r.order_ids);
+    // 2026-12-21：拍照下單的照片是 `storage:` 參照，換成簽名網址（image_url）再給後台。
+    await storage.resolve(items.map((i) => Object.assign(i, { image_url: i.source_image_url || null })), 'image_url');
+    for (const i of items) delete i.source_image_url;
     const byOrder = new Map(orders.map((o) => [o.order_id, o]));
     out.push({
       ...(await requestShape(r)), nickname: r.nickname, member_no: r.member_no || null,
