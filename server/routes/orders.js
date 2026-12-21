@@ -23,11 +23,14 @@ const err = (code, message, status = 400) => Object.assign(new Error(message), {
  * 連報價都無從報起。沒有型錄資料時，品名與圖片退回訂單當下的快照。
  */
 async function itemsOf(orderId) {
-  return storage.resolve(await db.all(
+  // 2026-12-21：source_image_url 存的是私有 bucket 的 `storage:` 參照（拍照下單），前台直接拿去當 src 會破圖。
+  // image_url（型錄照片優先、沒有才用下單照片）和 source_image_url 都換成短效簽名網址，畫面一律用 image_url。
+  const rows = await storage.resolve(await db.all(
     `SELECT oi.*, coalesce(p.name_zh, oi.name) AS name_zh, p.name_local, p.brand,
             coalesce(p.image_url, oi.source_image_url) AS image_url
        FROM order_items oi LEFT JOIN products p ON p.sku = oi.sku
       WHERE oi.order_id = ? ORDER BY oi.item_id`, orderId), 'image_url');
+  return storage.resolve(rows, 'source_image_url');
 }
 
 /** Procurement state per order — drives the scan check 6. */

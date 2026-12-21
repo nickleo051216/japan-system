@@ -66,7 +66,7 @@ function requestCard(r, ctx, canDecide) {
       'total_twd' in o ? h('span', { class: 'small' }, nt(o.total_twd), h('span', { class: 'tiny muted' }, `（運費 ${nt(o.ship_fee_twd)}）`)) : null),
     h('div', { class: 'tiny muted' }, `${o.pickup || '—'}　${o.payment_status}${o.statement_id ? '・已出對帳單' : ''}`),
     h('div', { class: 'sr-items' }, ...o.items.map((i) => h('div', { class: 'sr-item' + (i.picked ? ' picked' : '') },
-      i.source_image_url ? h('img', { class: 'thumb', src: i.source_image_url, alt: '' }) : h('div', { class: 'thumb ph' }, '📦'),
+      i.image_url ? h('img', { class: 'thumb', src: i.image_url, alt: '' }) : h('div', { class: 'thumb ph' }, '📦'),
       h('div', { class: 'tiny' }, i.name, i.size ? `（${i.size}）` : '', ` ×${i.qty}`),
       h('div', { class: 'tiny ' + (i.item_status === '已到貨' ? 'ok' : 'muted') }, i.picked ? '✓ 先寄' : i.item_status))))));
 

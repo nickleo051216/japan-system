@@ -83,7 +83,7 @@ export async function render(root, ctx) {
     }
 
     body.append(h('table', {}, h('tbody', {}, ...o.items.map((i) => h('tr', {},
-      h('td', { style: 'width:60px' }, h('img', { class: 'thumb', src: i.source_image_url || i.image_url, alt: i.name_zh })),
+      h('td', { style: 'width:60px' }, h('img', { class: 'thumb', src: i.image_url, alt: i.name_zh })),
       h('td', {}, i.name_zh, i.size ? h('span', { class: 'tag', style: 'margin-left:6px' }, `尺寸 ${i.size}`) : null, h('div', { class: 'tiny muted' }, `${i.sku || '型錄外品項'}　${i.name_local || ''}`)),
       h('td', {}, `×${i.qty}`),
       session.can('order.read.price')
