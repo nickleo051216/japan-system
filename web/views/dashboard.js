@@ -63,14 +63,14 @@ export async function render(root, ctx) {
   // ---- 彩色數字格 ----
   const t = ov.tiles || {};
   const TILES = [
-    { k: '待採買喊單', x: t.to_buy, tone: 'yellow', sub: '照片、備註與採購線', cap: 'order.read' },
+    { k: '開放中喊單', x: t.to_buy, tone: 'yellow', sub: '還能喊的喊單（照片、數量、截止）', cap: 'order.read' },
     { k: '許願池人氣', x: t.wish_votes, tone: 'blue', sub: '查看大家的 ＋1', cap: 'order.read' },
     { k: '待核對出貨', x: t.to_ship, tone: 'green', sub: '照片、拆單與出貨', cap: 'order.read' },
     { k: '付款與發票資料', x: t.payment_info, tone: 'purple', sub: '客人回報匯款，等你核對', cap: 'payment.reconcile' },
     { k: '進行中訂單', x: t.active_orders, sub: '這一團還沒送達的單', cap: 'order.read' },
     { k: '待收款金額', x: { n: nt(d.unpaid_twd), link: '#/orders?unpaid=1' + (d.batch ? `&batch=${encodeURIComponent(d.batch)}` : '') }, sub: '這一團還沒付款', cap: 'order.read.price', money: true },
     { k: '七日內預計到貨', x: t.arriving_7d, sub: '運送中＋即將回台', cap: 'order.read' },
-    { k: '待處理問題', x: t.open_issues, sub: '缺貨、部分買到、通知失敗', cap: 'order.read' },
+    { k: '待處理問題', x: t.open_issues, sub: '缺貨、部分買到、取消申請', cap: 'order.read' },
   ].filter((x) => x.x && session.can(x.cap));
   home.append(h('div', { class: 'tiles' }, ...TILES.map((x) =>
     h('a', { href: x.x.link, class: 'tile ' + (x.tone || 'plain') + (!x.money && !Number(x.x.n) ? ' zero' : '') },

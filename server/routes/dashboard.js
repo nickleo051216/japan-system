@@ -12,6 +12,17 @@ const ntw = (n) => 'NT$' + Number(n).toLocaleString('zh-TW', { maximumFractionDi
 const err = (code, message, status = 400) => Object.assign(new Error(message), { code, status });
 const ACTIVE = [STATUS.PENDING, STATUS.QUOTED, STATUS.ARRIVED, STATUS.SHIPPED, STATUS.DELIVERED];
 
+/**
+ * 店主通知（notifications.audience = owner）點了要去哪裡（2026-12-21 周小姐回報：一律到採買清單「全部」）。
+ * 目的地都要是真的認得的參數：board 的 f 見 web/views/board.js FILTERS。
+ */
+const OWNER_NOTIF_LINK = {
+  cart_cancel: '#/board?f=cancel',
+  out_of_stock: '#/board?f=issue',
+  partial: '#/board?f=issue',
+};
+const ownerNotifLink = (kind) => OWNER_NOTIF_LINK[kind] || '#/board?f=issue';
+
 // F-22 營運儀表板
 get('/api/v1/dashboard/summary', async ({ actor, query }) => {
   auth.requireCap(actor, 'order.read');
@@ -65,13 +76,15 @@ get('/api/v1/dashboard/summary', async ({ actor, query }) => {
 
   const todo = [];
   for (const n of await db.all("SELECT * FROM notifications WHERE audience = 'owner' AND read_at IS NULL ORDER BY created_at DESC LIMIT 20")) {
-    todo.push({ urgency: 1, kind: n.kind, title: n.title, body: n.body, link: '#/board', notif_id: n.notif_id });
+    todo.push({ urgency: 1, kind: n.kind, title: n.title, body: n.body, link: ownerNotifLink(n.kind), notif_id: n.notif_id });
   }
-  const unpaidCount = orders.filter((o) => !o.paid && o.status === STATUS.PENDING).length;
-  if (unpaidCount) todo.push({ urgency: 2, kind: 'unpaid', title: `${unpaidCount} 張訂單待收款`, body: `未收款 ${ntw(unpaid)}`, link: '#/orders?status=待確認' });
+  // 2026-12-21：數字跟點進去的清單一致 —— 這一團還沒付、沒缺貨／取消的（跟「待收款」數字格同一個條件）。
+  const unpaidCount = orders.filter((o) => !o.paid).length;
+  if (unpaidCount) todo.push({ urgency: 2, kind: 'unpaid', title: `${unpaidCount} 張訂單待收款`, body: `未收款 ${ntw(unpaid)}`,
+    link: '#/orders?unpaid=1' + (batch ? '&batch=' + encodeURIComponent(batch) : '') });
   const toShip = orders.filter((o) => o.status === STATUS.ARRIVED).length;
   if (toShip) todo.push({ urgency: 3, kind: 'to_ship', title: `${toShip} 張訂單待出貨`, body: '可列印標籤後掃碼核對', link: '#/packing' });
-  if (uncostedRevenue > 0) todo.push({ urgency: 4, kind: 'uncosted', title: '尚有品項未登錄成本', body: `對應營收 ${ntw(uncostedRevenue)} 未計入毛利`, link: '#/board' });
+  if (uncostedRevenue > 0) todo.push({ urgency: 4, kind: 'uncosted', title: '尚有品項未登錄成本', body: `對應營收 ${ntw(uncostedRevenue)} 未計入毛利（拍收據記進價）`, link: '#/expense' });
   // 許願：等報價、等審核上牆。周小姐每天要看的兩件事，放進「今天要處理」。
   const wishCounts = await db.one(
     `SELECT count(*) FILTER (WHERE wish_status = '待處理') AS to_quote,
@@ -116,7 +129,7 @@ get('/api/v1/dashboard/summary', async ({ actor, query }) => {
   if (auth.can(actor, 'payment.reconcile')) {
     try {
       aiOcr = await require('../lib/ocr-health').status();
-      if (aiOcr.light === 'red') todo.push({ urgency: 0, kind: 'ai_ocr', title: 'AI 拍照辨識不太順', body: aiOcr.say, link: '#/dashboard' });
+      if (aiOcr.light === 'red') todo.push({ urgency: 0, kind: 'ai_ocr', title: 'AI 拍照辨識不太順', body: aiOcr.say, link: '#/board?f=carts&only=photo' });
     } catch (e) { console.warn('[dashboard] 讀不到 AI 辨識狀態：', e.message); }
   }
   // 小幫手請款（015）：店主才看得到。
@@ -259,7 +272,10 @@ async function overviewNumbers(batch, batchRow, actor) {
     `SELECT count(*) AS n FROM wish_votes v JOIN wishlist w ON w.wish_id = v.wish_id WHERE w.wall_status = 'public'`)).n);
   const openBroadcasts = Number((await db.one(
     'SELECT count(*) AS n FROM broadcast WHERE remaining > 0 AND (deadline_at IS NULL OR deadline_at > now())')).n);
-  const issues = Number((await db.one("SELECT count(*) AS n FROM notifications WHERE audience = 'owner' AND read_at IS NULL")).n);
+  const issueKinds = await db.all("SELECT kind, count(*) AS n FROM notifications WHERE audience = 'owner' AND read_at IS NULL GROUP BY kind");
+  const issues = issueKinds.reduce((s, r) => s + Number(r.n), 0);
+  // 2026-12-21：只有取消申請 → 直接到取消申請；有缺貨／部分買到 → 到採買清單的「缺貨・部分」
+  const issuesLink = issueKinds.length && issueKinds.every((r) => r.kind === 'cart_cancel') ? '#/board?f=cancel' : '#/board?f=issue';
   const procIssues = batch ? Number((await db.one(
     "SELECT count(*) AS n FROM procurements WHERE batch = ? AND state IN ('partial','out_of_stock')", batch)).n) : 0;
   let claims = null;
@@ -280,13 +296,14 @@ async function overviewNumbers(batch, batchRow, actor) {
       payment_info: { n: Number(st.to_check), link: '#/statements?status=' + q('待官方確認') },
       active_orders: { n: Number(o.active), link: '#/orders?status=' + q('待確認,已報價,已到貨,已出貨') + (batch ? '&batch=' + q(batch) : '') },
       arriving_7d: { n: arriving, link: '#/orders?status=' + q('已出貨') },
-      open_issues: { n: issues, link: '#/board' },
+      open_issues: { n: issues, link: issuesLink },
     },
     action: {
       pending: { n: Number(o.pending), link: '#/orders?status=' + q('待確認') },
       overdue: { n: Number(st.overdue), link: '#/statements?status=' + q('待付款') },
       arriving: { n: arriving, link: '#/orders?status=' + q('已出貨') },
-      delayed: { n: Number(o.oos) + procIssues, link: '#/orders?status=' + q('缺貨') },
+      // 缺貨的訂單在訂單管理；這一團缺貨・部分買到的採買列在採買清單。哪邊有就先去哪邊。
+      delayed: { n: Number(o.oos) + procIssues, link: procIssues ? '#/board?f=issue' : '#/orders?status=' + q('缺貨') },
     },
     helper_claims: claims,
     payment_deadline_days: deadlineDays,
