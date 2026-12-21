@@ -21,7 +21,8 @@ const OWNER_NOTIF_LINK = {
   out_of_stock: '#/board?f=issue',
   partial: '#/board?f=issue',
 };
-const ownerNotifLink = (kind) => OWNER_NOTIF_LINK[kind] || '#/board?f=issue';
+// 第 3 輪 A：新訂單、付款、回報匯款、AI 認不出來、出貨申請（server/lib/owner-notify.js）
+const ownerNotifLink = (kind, target) => OWNER_NOTIF_LINK[kind] || require('../lib/owner-notify').linkOf(kind, target) || '#/board?f=issue';
 
 // F-22 營運儀表板
 get('/api/v1/dashboard/summary', async ({ actor, query }) => {
@@ -76,7 +77,7 @@ get('/api/v1/dashboard/summary', async ({ actor, query }) => {
 
   const todo = [];
   for (const n of await db.all("SELECT * FROM notifications WHERE audience = 'owner' AND read_at IS NULL ORDER BY created_at DESC LIMIT 20")) {
-    todo.push({ urgency: 1, kind: n.kind, title: n.title, body: n.body, link: ownerNotifLink(n.kind), notif_id: n.notif_id });
+    todo.push({ urgency: 1, kind: n.kind, title: n.title, body: n.body, link: ownerNotifLink(n.kind, n.target), notif_id: n.notif_id });
   }
   // 2026-12-21：數字跟點進去的清單一致 —— 這一團還沒付、沒缺貨／取消的（跟「待收款」數字格同一個條件）。
   const unpaidCount = orders.filter((o) => !o.paid).length;
@@ -276,7 +277,9 @@ async function overviewNumbers(batch, batchRow, actor) {
     `SELECT count(*) AS n FROM wish_votes v JOIN wishlist w ON w.wish_id = v.wish_id WHERE w.wall_status = 'public'`)).n);
   const openBroadcasts = Number((await db.one(
     'SELECT count(*) AS n FROM broadcast WHERE remaining > 0 AND (deadline_at IS NULL OR deadline_at > now())')).n);
-  const issueKinds = await db.all("SELECT kind, count(*) AS n FROM notifications WHERE audience = 'owner' AND read_at IS NULL GROUP BY kind");
+  // 「待處理問題」只算問題（缺貨、部分買到、取消申請）；第 3 輪 A 的新訂單、付款等通知只放「今天要處理」。
+  const issueKinds = await db.all(
+    "SELECT kind, count(*) AS n FROM notifications WHERE audience = 'owner' AND read_at IS NULL AND kind IN ('cart_cancel','out_of_stock','partial') GROUP BY kind");
   const issues = issueKinds.reduce((s, r) => s + Number(r.n), 0);
   // 2026-12-21：只有取消申請 → 直接到取消申請；有缺貨／部分買到 → 到採買清單的「缺貨・部分」
   const issuesLink = issueKinds.length && issueKinds.every((r) => r.kind === 'cart_cancel') ? '#/board?f=cancel' : '#/board?f=issue';
@@ -356,10 +359,29 @@ const SHOP_FIELDS = [
   { key: 'show_trip_card',        label: '客人首頁的團卡',   type: 'choice',
     options: [['', '自動（有開團才顯示）'], ['show', '一律顯示'], ['hide', '一律隱藏']],
     hint: '客人 LINE 首頁上方那張「這一團」卡片要不要出現' },
+  // 2026-12-21（第 3 輪 A）：哪些事要推 LINE 給店主。沒勾的只寫進後台通知。缺貨、部分買到、取消申請一直會推。
+  { key: 'owner_notify_kinds',    label: '要推 LINE 給店主的通知', type: 'multi',
+    options: require('../lib/owner-notify').KINDS,
+    hint: '沒勾的只會出現在後台首頁「今天要處理」。缺貨、部分買到、取消申請一直都會推。' },
+  // 2026-12-21（第 3 輪 B）：已出貨滿幾天自動變「已送達」（每天晚上的排程一起做）
+  { key: 'auto_deliver_days',     label: '出貨後自動結案（天）', type: 'int', lo: 1, hi: 60,
+    hint: '已出貨滿這麼多天就自動變「已送達」，客人不用按「已收到」。留空＝7 天' },
 ];
 
 /** Normalise one field for storage, or throw a 400 the owner can act on. */
 function shopValue(field, raw) {
+  if (field.type === 'multi') {
+    // 存 JSON 陣列。全部取消勾選是 []（都不推），跟沒設定（''，全開）不一樣。
+    let list = raw;
+    if (typeof raw === 'string') {
+      if (!raw.trim()) return '';
+      try { list = JSON.parse(raw); } catch { throw err('BAD_SETTING', `${field.label}的格式不正確`); }
+    }
+    if (!Array.isArray(list)) throw err('BAD_SETTING', `${field.label}的格式不正確`);
+    const keys = field.options.map(([k]) => k);
+    if (list.some((k) => !keys.includes(k))) throw err('BAD_SETTING', `${field.label}的選項不正確`);
+    return JSON.stringify(keys.filter((k) => list.includes(k)));
+  }
   const v = String(raw ?? '').trim();
   if (!v) {
     if (field.required) throw err('BAD_SETTING', `${field.label}不能空白`);

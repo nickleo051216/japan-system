@@ -3243,6 +3243,103 @@ const login = async (id) =>
     const mig = require('fs').readFileSync(path.join(ROOT, 'supabase', 'migrations', '028_order_bought.sql'), 'utf8');
     check('028 可以重跑（drop constraint if exists、on conflict do nothing），不改資料', /drop constraint if exists orders_status_check/.test(mig)
       && /on conflict do nothing/.test(mig) && !/\bupdate\s+orders\b/i.test(mig) && !/\bdelete\b/i.test(mig));
+
+    section('2026-12-21 第 3 輪追加 A：賣方通知（推到店主 LINE）');
+    const ownerIds = (await sqlq("SELECT line_user_id FROM members WHERE role = 'owner' AND status <> '停用'")).map((r) => r.line_user_id);
+    const alerts = (kind) => sqlq("SELECT payload FROM notification_outbox WHERE kind = 'owner_alert' AND payload->>'alert_kind' = $1", [kind]);
+    const notes = (kind, target) => sqlq("SELECT * FROM notifications WHERE audience = 'owner' AND kind = $1 AND ($2::text IS NULL OR target = $2)", [kind, target || null]);
+    const SET = (body) => api('POST', '/api/v1/settings/shop', { token: owner, body });
+    check('（前置）店主通知預設全開', (await SET({ owner_notify_kinds: '' })).status === 200);
+    const on1 = await mk('R3A 新訂單通知 圍兜');
+    const n1 = await notes('new_order', on1.order_id);
+    const al1 = (await alerts('new_order')).filter((x) => x.payload.target === on1.order_id);
+    check('新訂單成立 → 後台通知「〇〇 下了新訂單 HB…，N 件，NT$X」', n1.length === 1 && n1[0].title.includes(on1.order_id) && /下了新訂單/.test(n1[0].title) && /1 件，NT\$[\d,]+$/.test(n1[0].title), n1);
+    const tq = (await B('POST', '/api/v1/cart/add-text', { body: { name: 'R3A 沒有價錢的文字單', qty: 2 } })).json.data;
+    await B('POST', '/api/v1/cart/confirm', { body: { cart_ids: [tq.cart_id] } });
+    const oq = (await B('POST', '/api/v1/orders/checkout', { body: { cart_ids: [tq.cart_id], pickup: { type: 'cvs' }, invoice: { type: 'carrier' } } })).json.data;
+    check('還沒定價的新訂單 → 「N 件，待報價」', /2 件，待報價$/.test((await notes('new_order', oq.order_id))[0]?.title || ''), await notes('new_order', oq.order_id));
+    check('新訂單 → 每一位店主各推一則 LINE（owner_alert）', al1.length === ownerIds.length && al1.every((x) => /下了新訂單/.test(x.payload.text)), [al1.length, ownerIds.length]);
+    check('刷卡付款成功 → 店主通知「STMT-… 已收到 NT$X（信用卡）」', (await notes('paid')).some((n) => /^STMT-.*已收到 NT\$[\d,]+（信用卡）/.test(n.title)) && (await alerts('paid')).length > 0, (await notes('paid')).map((n) => n.title));
+    check('客人回報匯款 → 店主通知「〇〇 回報匯款 NT$X，末五碼 12345」', (await notes('transfer_reported')).some((n) => /回報匯款 NT\$[\d,]+，末五碼 \d{5}/.test(n.title)) && (await alerts('transfer_reported')).length > 0, (await notes('transfer_reported')).map((n) => n.title));
+    check('客人送出出貨申請 → 店主通知「〇〇 申請併單 N 張」', (await notes('ship_request')).some((n) => /申請(併單 \d+ 張|拆單先寄)/.test(n.title)) && (await alerts('ship_request')).length > 0, (await notes('ship_request')).map((n) => n.title));
+    // AI 認不出來：試滿次數 → 通知；同一位客人 30 分鐘內第二張 → 合併成「2 張」，不再推第二次
+    const pic = 'data:image/jpeg;base64,' + Buffer.from('fake-jpeg-r3a').toString('base64');
+    const imgs = [];
+    for (const n of [1, 2]) imgs.push((await B('POST', '/api/v1/cart/add-image', { body: { file_name: `ocr_temp_r3aocr0${n}_20261221150000${n}.jpg`, data: pic } })).json.data);
+    await sqlq('UPDATE cart_items SET ocr_attempts = 5 WHERE cart_id = ANY($1::text[])', [imgs.map((c) => c.cart_id)]);
+    await sqlq("UPDATE notifications SET read_at = now() WHERE kind = 'ocr_failed'");
+    const ocrBefore = (await alerts('ocr_failed')).length;
+    const MKH = { headers: { 'X-Notify-Token': 'smoke-notify-secret' } };
+    await api('POST', '/api/v1/ocr/result', { ...MKH, body: { cart_id: imgs[0].cart_id, failed: true, reason: 'smoke' } });
+    const of1 = (await notes('ocr_failed')).filter((n) => !n.read_at);
+    check('AI 試滿次數還認不出來 → 店主通知「〇〇 有 1 張照片 AI 認不出來，請報價」', of1.length === 1 && /有 1 張照片 AI 認不出來/.test(of1[0].title), of1.map((n) => n.title));
+    await api('POST', '/api/v1/ocr/result', { ...MKH, body: { cart_id: imgs[1].cart_id, failed: true, reason: 'smoke' } });
+    await api('POST', '/api/v1/ocr/result', { ...MKH, body: { cart_id: imgs[1].cart_id, failed: true, reason: 'smoke again' } });
+    const of2 = (await notes('ocr_failed')).filter((n) => !n.read_at);
+    check('同一位客人短時間內第二張 → 合併成同一則「2 張」，同一張重送不重算', of2.length === 1 && /有 2 張照片/.test(of2[0].title), of2.map((n) => n.title));
+    check('合併時不再推第二次 LINE', (await alerts('ocr_failed')).length - ocrBefore === ownerIds.length, [(await alerts('ocr_failed')).length, ocrBefore]);
+    const dashA = (await api('GET', '/api/v1/dashboard/summary', { token: owner })).json.data;
+    const tNew = dashA.todo.find((t) => t.kind === 'new_order' && t.title.includes(on1.order_id));
+    check('首頁「今天要處理」列出新訂單，點了到訂單管理搜這張', tNew && tNew.link === `#/orders?q=${on1.order_id}`, tNew);
+    check('「待處理問題」數字格不算新訂單、付款這些', dashA.overview.tiles.open_issues.n === Number((await sqlq(
+      "SELECT count(*) AS n FROM notifications WHERE audience = 'owner' AND read_at IS NULL AND kind IN ('cart_cancel','out_of_stock','partial')"))[0].n), dashA.overview.tiles.open_issues);
+    // 設定：只勾「刷卡付款」→ 新訂單只寫後台、不推
+    const st0 = (await api('GET', '/api/v1/settings/shop', { token: owner })).json.data;
+    const fld = st0.fields.find((f) => f.key === 'owner_notify_kinds');
+    check('設定頁有「要推 LINE 給店主的通知」五個勾選', fld && fld.type === 'multi' && fld.options.length === 5, fld);
+    check('設定值不在清單裡 → BAD_SETTING', (await SET({ owner_notify_kinds: '["nope"]' })).json.error?.code === 'BAD_SETTING');
+    const sv = (await SET({ owner_notify_kinds: '["paid"]' })).json.data;
+    check('只勾刷卡付款 → 存成 JSON 陣列', sv.values.owner_notify_kinds === '["paid"]', sv.values);
+    const on2 = await mk('R3A 關掉通知 襪子');
+    check('沒勾新訂單 → 後台通知照寫、不推 LINE', (await notes('new_order', on2.order_id)).length === 1
+      && (await alerts('new_order')).every((x) => x.payload.target !== on2.order_id));
+    check('全部取消勾選 → []（跟沒設定的全開不一樣）', (await SET({ owner_notify_kinds: '[]' })).json.data.values.owner_notify_kinds === '[]');
+    await SET({ owner_notify_kinds: '' });
+    const ib = JSON.stringify((await api('GET', '/api/v1/inbox/list', { token: owner })).json.data || {});
+    check('店主自己 LIFF 的通知中心不會出現 owner_alert', !ib.includes('owner_alert') && !ib.includes('下了新訂單'));
+
+    section('2026-12-21 第 3 輪追加 B：拿掉客人按已收到，改店家標記已送達＋出貨滿 N 天自動結案');
+    const ship = async (id) => api('POST', '/api/v1/orders/ship', { token: owner, body: { order_id: id, override_reason: 'smoke R3B', verified_by_scan: false } });
+    const s1 = await ship(o1.order_id), s2 = await ship(o2.order_id), s3 = await ship(o3.order_id);
+    check('（前置）三張出貨', [s1, s2, s3].every((r) => r.status === 200), [s1.json, s2.json, s3.json]);
+    const out0 = Number((await sqlq('SELECT count(*) AS n FROM notification_outbox WHERE order_id = $1', [o1.order_id]))[0].n);
+    const MD = (body, token = packer) => api('POST', '/api/v1/orders/mark-delivered', { token, body });
+    check('沒帶訂單 → 400', (await MD({})).status === 400);
+    check('客人不能標 → 403', (await MD({ order_ids: [o1.order_id] }, buyer)).status === 403);
+    const md1 = await MD({ order_ids: [o1.order_id], reason: '物流顯示已取件' });
+    const dd1 = await detailOf(o1.order_id);
+    check('理貨單張「標記已送達」→ 已送達，原因寫進狀態紀錄', md1.status === 200 && md1.json.data.count === 1 && dd1.status === '已送達'
+      && dd1.status_log.some((l) => l.from_status === '已出貨' && l.to_status === '已送達' && l.reason === '物流顯示已取件'), md1.json);
+    check('已送達不推客人通知', Number((await sqlq('SELECT count(*) AS n FROM notification_outbox WHERE order_id = $1', [o1.order_id]))[0].n) === out0);
+    const md2 = (await MD({ order_ids: [o2.order_id, o3.order_id, o1.order_id, waiting.order_id, 'HB-NOPE-2'] }, owner)).json.data;
+    check('批次：已出貨的兩張變已送達；已送達、還沒出貨、查無的跳過並說明', md2.count === 2 && md2.delivered.includes(o2.order_id) && md2.delivered.includes(o3.order_id)
+      && md2.skipped.find((x) => x.order_id === o1.order_id).code === 'ALREADY_DELIVERED'
+      && md2.skipped.find((x) => x.order_id === waiting.order_id).code === 'NOT_SHIPPED'
+      && md2.skipped.find((x) => x.order_id === 'HB-NOPE-2').code === 'ORDER_NOT_FOUND', md2);
+    check('稽核有 order.mark_delivered', (await sqlq("SELECT 1 FROM audit_log WHERE action = 'order.mark_delivered'")).length >= 2);
+    // 自動結案（假時鐘：把出貨時間往前調）
+    const o7 = await mk('R3B 自動結案 八天前'), o8 = await mk('R3B 自動結案 兩天前');
+    for (const n of ['R3B 自動結案 八天前', 'R3B 自動結案 兩天前']) await buyAll(n);
+    await MA({ order_ids: [o7.order_id, o8.order_id] });
+    await ship(o7.order_id); await ship(o8.order_id);
+    await sqlq("UPDATE shipments SET shipped_at = now() - interval '8 days' WHERE order_id = $1", [o7.order_id]);
+    await sqlq("UPDATE shipments SET shipped_at = now() - interval '2 days' WHERE order_id = $1", [o8.order_id]);
+    const cronRun = () => fetch(BASE + '/api/v1/cron/statements', { headers: { Authorization: 'Bearer smoke-cron-secret' } }).then((r) => r.json());
+    const c1 = await cronRun();
+    const d7 = await detailOf(o7.order_id), d8 = await detailOf(o8.order_id);
+    check('每天的排程：出貨滿 7 天（預設）→ 自動已送達，reason「出貨滿 7 天自動結案」', c1.ok && c1.data.auto_delivered >= 1 && d7.status === '已送達'
+      && d7.status_log.some((l) => l.to_status === '已送達' && l.reason === '出貨滿 7 天自動結案'), [c1, d7.status]);
+    check('出貨才 2 天的不動', d8.status === '已出貨');
+    check('設定頁可以改天數（1～60）', (await SET({ auto_deliver_days: '0' })).json.error?.code === 'BAD_SETTING' && (await SET({ auto_deliver_days: '1' })).status === 200);
+    await cronRun();
+    const d8b = await detailOf(o8.order_id);
+    check('改成 1 天 → 出貨 2 天的也自動結案（reason 跟著天數）', d8b.status === '已送達' && d8b.status_log.some((l) => l.reason === '出貨滿 1 天自動結案'), d8b.status_log);
+    await SET({ auto_deliver_days: '' });
+    // 舊版前台的「我已收到」還能用
+    const o9 = await mk('R3B 舊前台 我已收到');
+    await buyAll('R3B 舊前台 我已收到'); await MA({ order_ids: [o9.order_id] }); await ship(o9.order_id);
+    const rc = await B('POST', '/api/v1/orders/received', { body: { order_id: o9.order_id } });
+    check('買家 POST /orders/received 保留：舊版前台按了照樣變已送達', rc.status === 200 && rc.json.data.status === '已送達', rc.json);
     }
 
     {
@@ -3404,8 +3501,11 @@ const login = async (id) =>
     check('「待收款」待辦 → #/orders?unpaid=1（帶團號）',
       !dash.todo.some((t) => t.kind === 'unpaid') || dash.todo.filter((t) => t.kind === 'unpaid').every((t) => /^#\/orders\?unpaid=1(&batch=|$)/.test(t.link)), dash.todo.filter((t) => t.kind === 'unpaid'));
     const kindLink = Object.fromEntries(dash.todo.filter((t) => t.notif_id).map((t) => [t.kind, t.link]));
-    check('店主通知依種類分流：取消申請 → f=cancel、缺貨／部分 → f=issue',
-      Object.entries(kindLink).every(([k, l]) => l === (k === 'cart_cancel' ? '#/board?f=cancel' : '#/board?f=issue')) && Object.keys(kindLink).length > 0, kindLink);
+    const want = { cart_cancel: '#/board?f=cancel', out_of_stock: '#/board?f=issue', partial: '#/board?f=issue',
+      paid: '#/statements?status=' + encodeURIComponent('已核對'), transfer_reported: '#/statements?status=' + encodeURIComponent('待官方確認'),
+      ocr_failed: '#/board?f=carts&only=photo', ship_request: '#/ship-requests' };
+    check('店主通知依種類分流：取消申請 → f=cancel、缺貨／部分 → f=issue（第 3 輪 A 的新種類各自到對的頁）',
+      Object.entries(kindLink).every(([k, l]) => (k === 'new_order' ? l.startsWith('#/orders?q=') : l === want[k])) && Object.keys(kindLink).length > 0, kindLink);
     const unpaidTodo = dash.todo.find((t) => t.kind === 'unpaid');
     if (unpaidTodo) {
       const n = Number(unpaidTodo.title.match(/^(\d+)/)[1]);

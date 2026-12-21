@@ -64,7 +64,7 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 | 19 | GET | `/orders/list` | 我的訂單（**既有端點，買家只看自己的**） | orders, order_items |
 | 20 | GET | `/orders/detail` | 訂單明細（既有端點） | orders… |
 | 21 | POST | `/orders/split-request` | 申請／取消先出貨 | orders.split_shipped |
-| 22 | POST | `/orders/received` | 我已收到 | orders（已出貨→已送達） |
+| 22 | POST | `/orders/received` | 我已收到（v2.5 起**前台已不使用**，端點保留相容） | orders（已出貨→已送達） |
 | 23 | GET | `/shipments/track` | 物流貨態 | shipments |
 | 24 | GET | `/statements/list` | 對帳單＋未結算彙總 | statements, orders |
 | 25 | POST | `/statements/report-transfer` | 銀行轉帳回報末五碼 | statements |
@@ -422,6 +422,8 @@ InboxItem：`{ notif_id, kind, title, text, body, path, order_id, statement_id, 
 - 結帳（第 18 項）沒帶 `pickup`／`invoice`／`note` 時用這裡的預設。店家在訂單明細、出貨單上看得到這份偏好。
 
 ### 22. `POST /orders/received`
+> **v2.5（2026-12-21）起前台已不使用**：物流送達就算結案，改成店家在後台「標記已送達」，或出貨滿 N 天（預設 7）自動變已送達。端點保留，舊版前台不會壞。
+
 請求 `{ order_id }`；僅「已出貨」可改為「已送達」，否則 `409 ILLEGAL_TRANSITION`（由 DB trigger 擋）
 
 ### 23. `GET /shipments/track?order_id=`
@@ -480,7 +482,9 @@ BASE=https://<部署網址>/api/v1 node scripts/buyer-contract.test.js
 | 3 | `GET /statements/list` 的 `unbilled`、提前結帳（41）、自動結算都算進「已購買」的單 | 24、41 |
 | 4 | 出貨申請併單（30）：「已購買」的單也可以併；拆單（30）：「已購買」回 `409 NOT_SPLITTABLE`「商品都買到了，回台後會一起寄，不用拆」 | 30 |
 
-前台要做：訂單狀態標籤、篩選、進度條加上「已購買」（建議文案：「已在日本買到，等回台灣」）。沒有新端點、沒有新欄位。
+| 5 | **拿掉「我已收到」按鈕**：已出貨 → 已送達改成店家標記，或出貨滿 N 天（預設 7）自動結案。`POST /orders/received` 保留但前台已不使用。已送達不推 LINE | 22 |
+
+前台要做：訂單狀態標籤、篩選、進度條加上「已購買」（建議文案：「已在日本買到，等回台灣」）；拿掉「我已收到」按鈕（已出貨的單可以寫「物流送達後會自動完成」）。沒有新端點、沒有新欄位。
 
 ## 4.2 v2.4 正式環境實測修正（2026-12-21）
 

@@ -47,7 +47,7 @@ bget('/api/v1/inbox/list', async ({ me, query }) => {
   const before = query.before ? new Date(String(query.before)) : null;
   if (before && Number.isNaN(before.getTime())) throw err('BAD_BEFORE', 'before 要是時間（上一頁最後一則的 created_at）');
   const rows = await db.all(
-    `SELECT * FROM notification_outbox WHERE line_user_id = ? ${before ? 'AND created_at < ?' : ''}
+    `SELECT * FROM notification_outbox WHERE line_user_id = ? AND kind <> 'owner_alert' ${before ? 'AND created_at < ?' : ''}
       ORDER BY created_at DESC, notif_id DESC LIMIT ?`,
     me.line_user_id, ...(before ? [before.toISOString()] : []), limit + 1);
   const items = rows.slice(0, limit).map(shape).filter((x) => x.text);
@@ -58,7 +58,7 @@ bget('/api/v1/inbox/list', async ({ me, query }) => {
 
 async function unreadCount(user) {
   return Number((await db.one(
-    'SELECT count(*) AS n FROM notification_outbox WHERE line_user_id = ? AND read_at IS NULL', user)).n);
+    'SELECT count(*) AS n FROM notification_outbox WHERE line_user_id = ? AND read_at IS NULL AND kind <> \'owner_alert\'', user)).n);
 }
 
 bget('/api/v1/inbox/unread-count', async ({ me }) => ok({ unread: await unreadCount(me.line_user_id) }));

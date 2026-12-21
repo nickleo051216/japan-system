@@ -100,6 +100,20 @@ async function shopCard(root) {
   };
 
   const fieldNode = (f) => {
+    if (f.type === 'multi') {
+      // 勾選清單：值是 JSON 陣列；沒設定過（''）＝全部勾起來
+      let on;
+      try { on = data.values[f.key] ? JSON.parse(data.values[f.key]) : f.options.map(([k]) => k); } catch { on = f.options.map(([k]) => k); }
+      const boxes = f.options.map(([k, label]) => {
+        const cb = h('input', { type: 'checkbox', value: k, checked: on.includes(k) });
+        return [cb, h('label', { class: 'row', style: 'gap:6px;margin:4px 0' }, cb, h('span', {}, label))];
+      });
+      const holder = { get value() { return JSON.stringify(boxes.filter(([cb]) => cb.checked).map(([cb]) => cb.value)); },
+        set value(v) { let list; try { list = v ? JSON.parse(v) : f.options.map(([k]) => k); } catch { list = []; } for (const [cb] of boxes) cb.checked = list.includes(cb.value); } };
+      inputs.set(f.key, holder);
+      return h('div', { class: 'field' }, h('span', {}, f.label), ...boxes.map(([, l]) => l),
+        f.hint ? h('span', { class: 'tiny muted' }, f.hint) : null);
+    }
     const input = f.type === 'choice'
       ? h('select', {}, ...f.options.map(([v, label]) => h('option', { value: v, selected: (data.values[f.key] || '') === v }, label)))
       : h('input', {

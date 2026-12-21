@@ -334,6 +334,22 @@ post('/api/v1/orders/mark-arrived', async ({ actor, body }) => {
   return ok({ arrived, count: arrived.length, skipped });
 });
 
+/**
+ * 2026-12-21（第 3 輪 B）：已出貨 → 已送達，店家標記（單張或多選）。客人不用再按「已收到」。
+ * 已送達不推客人通知。出貨滿 N 天的由每天晚上的排程自動結案（server/lib/deliver.js）。
+ */
+post('/api/v1/orders/mark-delivered', async ({ actor, body }) => {
+  auth.requireCap(actor, 'shipment.write');
+  const ids = Array.isArray(body.order_ids) ? body.order_ids : [];
+  if (!ids.length) throw err('BAD_REQUEST', '請指定訂單（order_ids）');
+  if (ids.length > 200) throw err('TOO_MANY', '一次最多 200 張訂單');
+  const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 200) : '店家標記已送達';
+  const r = await require('../lib/deliver').markDelivered(ids, { actor: actor.line_user_id, reason });
+  await audit.record({ actor: actor.line_user_id, action: 'order.mark_delivered', target: r.delivered.join(',') || null,
+    detail: { order_ids: ids, delivered: r.delivered, skipped: r.skipped, reason }, result: r.skipped.length ? 'warn' : 'ok' });
+  return ok(r);
+});
+
 // F-06 付款對帳
 get('/api/v1/payments/candidates', async ({ actor, query }) => {
   auth.requireCap(actor, 'payment.reconcile');

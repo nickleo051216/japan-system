@@ -24,6 +24,7 @@
  */
 const db = require('../lib/db');
 const storage = require('../lib/storage');
+const ownerNotify = require('../lib/owner-notify');
 const auth = require('../lib/auth');
 const audit = require('../lib/audit');
 const notify = require('../lib/notify');
@@ -197,6 +198,10 @@ bpost('/api/v1/ship-requests/create', async ({ me, body }) => {
   }
   await audit.record({ actor: me.line_user_id, action: 'ship_request.create', target: id,
     detail: { kind, order_ids: orderIds, item_ids: itemIds, pickup: pickup ? pickup.type : null }, result: 'ok' });
+  // 2026-12-21（第 3 輪 A）：通知店主審核
+  await ownerNotify.alert({ kind: 'ship_request', target: id, ref: id,
+    title: kind === 'merge' ? `${me.nickname || '客人'} 申請併單 ${orderIds.length} 張` : `${me.nickname || '客人'} 申請拆單先寄（${orderIds[0]}）`,
+    body: `訂單：${orderIds.join('、')}${note ? `\n備註：${note}` : ''}` });
   return ok(await requestShape(await db.one('SELECT * FROM ship_requests WHERE request_id = ?', id)));
 });
 

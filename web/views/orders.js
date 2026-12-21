@@ -13,6 +13,12 @@ export async function render(root, ctx) {
   const known = [UNPAID, ...COMBOS.map((c) => c[0]), ...STATUSES];
   const custom = state.status && !known.includes(state.status) ? state.status : null;
 
+  // 2026-12-21（第 3 輪 B）：已出貨的單可以勾選，一次「標記已送達」
+  const picked = new Set();
+  const canDeliver = session.can('shipment.write');
+  const deliverBtn = canDeliver ? h('button', { class: 'btn', style: 'display:none',
+    onClick: () => deliveredDialog([...picked], () => { picked.clear(); syncDeliver(); load(); }).catch(fail) }, '') : null;
+  const syncDeliver = () => { if (!deliverBtn) return; deliverBtn.style.display = picked.size ? '' : 'none'; deliverBtn.textContent = `✅ 標記已送達（${picked.size}）`; };
   const batchChip = state.batch ? h('span', { class: 'tag' }, `只看 ${state.batch} `,
     h('a', { href: '#', style: 'text-decoration:none', 'aria-label': '看全部團',
       onClick: (e) => { e.preventDefault(); state.batch = ''; batchChip.remove(); load(); } }, '✕')) : null;
@@ -28,6 +34,7 @@ export async function render(root, ctx) {
       custom ? h('option', { value: custom, selected: true }, custom) : null),
     h('input', { type: 'search', placeholder: '訂單編號 / 暱稱', style: 'width:200px', value: state.q, onInput: (e) => { state.q = e.target.value; clearTimeout(state.t); state.t = setTimeout(load, 250); } }),
     session.can('order.write') ? h('button', { class: 'btn', onClick: () => pickArrivedBatch(state.batch, load).catch(fail) }, '✈️ 這一團已到台灣') : null,
+    deliverBtn,
     session.can('payment.reconcile') ? h('button', { class: 'btn', onClick: reconcileDialog }, '付款對帳') : null,
     session.can('order.write') ? h('button', {
       class: 'btn primary', onClick: () => openCreateOrder(() => load()).catch(fail),
@@ -54,8 +61,11 @@ export async function render(root, ctx) {
     tbody.innerHTML = '';
     if (!orders.length) { tbody.append(h('tr', {}, h('td', { colspan: '8', class: 'empty' }, '沒有符合的訂單'))); return; }
     for (const o of orders) {
+      const pick = canDeliver && o.status === '已出貨'
+        ? h('input', { type: 'checkbox', 'aria-label': `選取 ${o.order_id}`, checked: picked.has(o.order_id), style: 'margin-right:6px',
+          onChange: (e) => { if (e.target.checked) picked.add(o.order_id); else picked.delete(o.order_id); syncDeliver(); } }) : null;
       tbody.append(h('tr', {},
-        h('td', {}, h('span', { class: 'mono' }, o.order_id), o.parent_order_id ? h('div', { class: 'tiny muted' }, `拆自 ${o.parent_order_id}`) : null),
+        h('td', {}, pick, h('span', { class: 'mono' }, o.order_id), o.parent_order_id ? h('div', { class: 'tiny muted' }, `拆自 ${o.parent_order_id}`) : null),
         h('td', {}, o.nickname),
         h('td', {}, statusTag(o.status)),
         session.can('order.read.price') ? h('td', {}, nt(o.total_twd)) : null,
@@ -126,6 +136,9 @@ export async function render(root, ctx) {
     // 028：買齊了、還在日本 → 東西到台灣後按這裡（整團一起到的話，用清單上方的「這一團已到台灣」）
     if (session.can('order.write') && o.status === '已購買') {
       actions.push({ label: '標記已到貨', primary: true, onClick: (close) => { close(); markArrivedDialog([o.order_id], `訂單 ${o.order_id}`, load).catch(fail); } });
+    }
+    if (session.can('shipment.write') && o.status === '已出貨') {
+      actions.push({ label: '標記已送達', onClick: (close) => { close(); deliveredDialog([o.order_id], load).catch(fail); } });
     }
     if (session.can('shipment.write') && o.status === '已到貨') {
       actions.push({ label: '手動出貨（未經掃碼）', onClick: (close) => { close(); shipDialog(o); } });
@@ -307,6 +320,24 @@ async function markArrivedDialog(orderIds, label, onDone, { batch = null, ids = 
         : { order_ids: orderIds, reason: reason.value.trim() || null });
       close();
       toast(`已標記 ${r.count} 張已到貨` + (r.skipped.length ? `，跳過 ${r.skipped.length} 張（${r.skipped[0].reason}${r.skipped.length > 1 ? '…' : ''}）` : ''));
+      if (onDone) onDone();
+    },
+  }]);
+}
+
+/** 已出貨 → 已送達（店家標記）。客人不會收到通知；出貨滿 N 天的每天晚上也會自動結案。 */
+export async function deliveredDialog(ids, onDone) {
+  if (!ids.length) return;
+  const reason = h('input', { type: 'text', placeholder: '選填，例如：物流顯示已取件', maxlength: '200' });
+  modal('標記已送達', h('div', {},
+    h('div', { class: 'banner info', style: 'margin-top:0' }, h('b', {}, `${ids.length} 張訂單`), ' 會從「已出貨」改成「已送達」（這筆結案）。不會通知客人。'),
+    h('div', { class: 'small mono', style: 'margin:8px 0;max-height:140px;overflow:auto' }, ids.join('、')),
+    h('label', { class: 'field' }, h('span', {}, '備註（寫進稽核紀錄）'), reason)), [{
+    label: `確認 ${ids.length} 張已送達`, primary: true,
+    onClick: async (close) => {
+      const r = await POST('/api/v1/orders/mark-delivered', { order_ids: ids, reason: reason.value.trim() || null });
+      close();
+      toast(`已標記 ${r.count} 張已送達` + (r.skipped.length ? `，跳過 ${r.skipped.length} 張（${r.skipped[0].reason}${r.skipped.length > 1 ? '…' : ''}）` : ''));
       if (onDone) onDone();
     },
   }]);

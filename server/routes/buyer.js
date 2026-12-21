@@ -277,7 +277,7 @@ bget('/api/v1/home/summary', async ({ me }) => {
   let inboxUnread = null;
   try {
     inboxUnread = Number((await db.one(
-      'SELECT count(*) AS n FROM notification_outbox WHERE line_user_id = ? AND read_at IS NULL', me.line_user_id)).n);
+      'SELECT count(*) AS n FROM notification_outbox WHERE line_user_id = ? AND read_at IS NULL AND kind <> \'owner_alert\'', me.line_user_id)).n);
   } catch { /* 016 還沒跑 */ }
   return ok({
     shop: {

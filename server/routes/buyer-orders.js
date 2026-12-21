@@ -18,6 +18,7 @@ const storage = require('../lib/storage');
 const checkoutPrefs = require('../lib/checkout-prefs');
 const pk = require('../lib/pickup');
 const schema = require('../lib/schema');
+const ownerNotify = require('../lib/owner-notify');
 const { orderShape, statementShape, bget, bpost, err, num, int } = require('./buyer');
 
 async function myOrder(orderId, user) {
@@ -144,7 +145,14 @@ bpost('/api/v1/orders/checkout', async ({ me, body }) => {
       items.map((i) => i.cart_id));
     return id;
   });
-  return ok(await orderShape(await db.one('SELECT * FROM orders WHERE order_id = ?', orderId)));
+  const created = await orderShape(await db.one('SELECT * FROM orders WHERE order_id = ?', orderId));
+  // 2026-12-21（第 3 輪 A）：通知店主有新訂單
+  const pieces = created.items.reduce((a, i) => a + i.qty, 0);
+  const priced = created.items.every((i) => i.unit_price_twd > 0);
+  await ownerNotify.alert({ kind: 'new_order', target: orderId, ref: orderId,
+    title: `${me.nickname || '客人'} 下了新訂單 ${orderId}，${pieces} 件，${priced ? 'NT$' + Math.round(created.total_twd).toLocaleString('en-US') : '待報價'}`,
+    body: created.items.slice(0, 5).map((i) => `${i.name} ×${i.qty}`).join('\n') + (created.items.length > 5 ? `\n…等 ${created.items.length} 項` : '') });
+  return ok(created);
 });
 
 // ---- 19–20 訂單 ------------------------------------------------------------
@@ -295,6 +303,10 @@ bpost('/api/v1/statements/report-transfer', async ({ me, body }) => {
     if (e.code !== '42703') throw e;   // 022 還沒跑：截圖先不存，回報本身照常
     if (proof) console.warn('[buyer] 022 還沒跑，匯款截圖沒有記到對帳單上：', proof);
   }
+  // 2026-12-21（第 3 輪 A）：通知店主去核對
+  await ownerNotify.alert({ kind: 'transfer_reported', target: s.statement_id, ref: `${s.statement_id}:${last5}`,
+    title: `${me.nickname || '客人'} 回報匯款 NT$${Math.round(num(s.total_amount)).toLocaleString('en-US')}，末五碼 ${last5}`,
+    body: `對帳單 ${s.statement_id}，請到付款對帳核對${proof ? '（有附截圖）' : ''}` });
   return ok(statementShape(await db.one('SELECT * FROM statements WHERE statement_id = ?', s.statement_id)));
 });
 
