@@ -36,7 +36,8 @@ function open() {
   pool = new Pool({
     connectionString: url,
     max: Number(process.env.DB_POOL_MAX || 3),
-    idleTimeoutMillis: 10_000,
+    // 測試用的 PGlite harness 一次只服務一條連線：閒置的連線要早點還，測試自己直連資料庫才不用每次等 10 秒（smoke 設 DB_IDLE_MS）
+    idleTimeoutMillis: Number(process.env.DB_IDLE_MS || 10_000),
     connectionTimeoutMillis: 8_000,
     ssl: local ? false : { rejectUnauthorized: false },
   });

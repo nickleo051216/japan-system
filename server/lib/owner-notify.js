@@ -30,7 +30,9 @@ const KINDS = [
   ['ship_request', '客人送出出貨申請'],
 ];
 const KIND_KEYS = KINDS.map(([k]) => k);
-const EMOJI = { new_order: '🧾', paid: '💳', transfer_reported: '🏦', ocr_failed: '📷', ship_request: '📦' };
+// 2026-12-21（第 4 輪物流）：一定推、不在勾選清單裡的種類（逾期未取、退回、門市關轉這種要馬上處理的）
+const ALWAYS_KINDS = ['logistics'];
+const EMOJI = { new_order: '🧾', paid: '💳', transfer_reported: '🏦', ocr_failed: '📷', ship_request: '📦', logistics: '🚚' };
 
 /** 店主勾了哪些要推 LINE。沒設定（''）= 全開；設定壞掉也當全開（寧可多推，不要漏）。 */
 async function enabledKinds() {
@@ -60,12 +62,12 @@ async function alert(item) {
 }
 
 async function alertOnce({ kind, title, body = null, target = null, ref, link = null }) {
-  if (!KIND_KEYS.includes(kind)) throw new Error(`unknown owner alert kind: ${kind}`);
+  if (!KIND_KEYS.includes(kind) && !ALWAYS_KINDS.includes(kind)) throw new Error(`unknown owner alert kind: ${kind}`);
   const notifId = uid('ntf');
   await db.run('INSERT INTO notifications (notif_id, audience, kind, title, body, target, created_at) VALUES (?,?,?,?,?,?,?)',
     notifId, 'owner', kind, title, body, target, now());
   let pushed = 0;
-  if ((await enabledKinds()).has(kind)) {
+  if (ALWAYS_KINDS.includes(kind) || (await enabledKinds()).has(kind)) {
     const text = `${EMOJI[kind] || '🔔'} ${title}${body ? `\n\n${body}` : ''}\n\n請到後台處理 🙏`;
     for (const o of await owners()) {
       const queued = await customerNotify.soft({ kind: 'owner_alert', lineUserId: o.line_user_id,
@@ -116,8 +118,9 @@ function linkOf(kind, target) {
     case 'transfer_reported': return '#/statements?status=' + encodeURIComponent('待官方確認');
     case 'ocr_failed': return '#/board?f=carts&only=photo';
     case 'ship_request': return '#/ship-requests';
+    case 'logistics': return '#/cvs';
     default: return null;
   }
 }
 
-module.exports = { KINDS, KIND_KEYS, enabledKinds, alert, ocrFailed, linkOf };
+module.exports = { KINDS, KIND_KEYS, ALWAYS_KINDS, enabledKinds, alert, ocrFailed, linkOf };

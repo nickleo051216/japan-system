@@ -797,8 +797,12 @@ async function runAutoStatements(req) {
   // 2026-12-21（第 3 輪 B）：已出貨滿 N 天自動變已送達。每天都跑；失敗不擋結算。
   let autoDelivered = null;
   try { autoDelivered = await require('../lib/deliver').autoDeliver(); } catch (e) { console.error('[cron] 自動結案失敗：', e.message); }
+  // 2026-12-21（第 4 輪）：綠界物流補查（以防狀態回傳漏掉）。每天都跑；失敗不擋結算。
+  let logisticsSync = null;
+  try { logisticsSync = await require('./logistics').syncShipments(); } catch (e) { console.error('[cron] 物流補查失敗：', e.message); }
   const base = { date: today.ymd, statement_days: days || statementDays.DEFAULT, reminded,
-    auto_delivered: autoDelivered ? autoDelivered.count : null };
+    auto_delivered: autoDelivered ? autoDelivered.count : null,
+    logistics_synced: logisticsSync ? logisticsSync.checked : null };
   if (autoMode === 'off') return { ...base, ran: false, reason: '店主關掉了自動結算' };
   if (!statementDays.isDue(days)) return { ...base, ran: false, reason: '今天不是結算日', next: statementDays.nextDue(days) };
   if (last === today.ymd) return { ...base, ran: false, reason: '今天已經結算過了' };

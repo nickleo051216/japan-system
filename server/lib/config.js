@@ -95,6 +95,10 @@ module.exports = {
   ecpayReturnUrl: (process.env.ECPAY_RETURN_URL || '').trim()
     || (process.env.VERCEL_PROJECT_PRODUCTION_URL
       ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}/api/v1/ecpay/return` : ''),
+  // 2026-12-21（第 4 輪）：綠界物流要打回來的公開網址（電子地圖選好門市、物流狀態回傳）。
+  // 只要網域（例如 https://xxx.vercel.app），後面的路徑後端自己接。沒設就用 Vercel 的正式網域。
+  logisticsReplyBase: ((process.env.LOGISTICS_REPLY_BASE || '').trim()
+    || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : '')).replace(/\/+$/, ''),
   qrSigningKey: keyOrEphemeral('QR_SIGNING_KEY'),
   sessionSigningKey: keyOrEphemeral('SESSION_SIGNING_KEY'),
   defaultFxRate: Number(process.env.FX_JPY_TWD || 0.215),
