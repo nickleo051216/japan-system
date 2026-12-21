@@ -171,6 +171,8 @@ async function orderShape(row) {
     shipments: shipments.map((s) => ({
       shipment_id: s.shipment_id, carrier: s.carrier, tracking_no: s.tracking_no,
       shipped_at: s.shipped_at, eta: s.eta,
+      // 2026-12-21（前台 #33）：物流狀態 shipped｜arrived_store｜picked_up｜returned。還沒串綠界物流，先一律 shipped。
+      status: 'shipped',
     })),
   };
 }
@@ -221,6 +223,11 @@ bpost('/api/v1/me/update', async ({ me, body }) => {
     throw err('BAD_RECIPIENT', '收件人姓名最多 30 個字');
   }
   if (typeof body.recipient_name === 'string') body.recipient_name = body.recipient_name.trim();
+  // 2026-12-21（QA Y5）：文字欄位長度上限（200KB 的地址會拖垮資料庫）
+  const LIMITS = { nickname: 30, cvs_brand: 20, cvs_store_id: 30, cvs_store_name: 60, cvs_addr: 200, home_addr: 200, phone: 20 };
+  for (const [k, max] of Object.entries(LIMITS)) {
+    if (typeof body[k] === 'string' && body[k].trim().length > max) throw err('TOO_LONG', `${k} 最多 ${max} 個字`);
+  }
   // 024 還沒跑：沒有 recipient_name 欄，先略過這一欄，其他照存（回應裡會是 null）。
   const has024 = await schema.hasColumn('members', 'recipient_name');
   const fields = ME_FIELDS.filter((f) => body[f] !== undefined && (f !== 'recipient_name' || has024));

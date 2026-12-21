@@ -111,6 +111,13 @@ export const STATUS_TONE = {
 };
 export const statusTag = (s) => h('span', { class: 'tag ' + (STATUS_TONE[s] || '') }, s);
 
+/** 2026-12-21（QA A8）：沒有照片就放預設圖，不要露出破圖和 alt 文字。 */
+export const thumb = (src, alt = '', cls = 'thumb') => (src
+  ? h('img', { class: cls, src, alt })
+  : h('div', { class: cls + ' ph', role: 'img', 'aria-label': alt || '沒有照片' }, '📦'));
+/** 品項從哪裡來（訂單明細上原本一律寫「型錄外品項」）。 */
+export const SOURCE_ZH = { broadcast: '喊單', image: '拍照下單', text: '文字下單', wish: '許願', reorder: '再買一次' };
+
 // ---- routes --------------------------------------------------------------
 //
 // 2026-11-25 照周小姐影片 2：上方一排頁籤（可以左右滑），順序就是她示範站的順序。

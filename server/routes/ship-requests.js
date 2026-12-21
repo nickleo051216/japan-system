@@ -352,11 +352,9 @@ async function approveSplit(r, actor, extraFee) {
     `由 ${parent.order_id} 拆出先寄（申請 ${r.request_id}）`, now());
   await db.run('UPDATE order_items SET order_id = ? WHERE item_id = ANY(?::text[]) AND order_id = ?', childId, picks, parent.order_id);
   await db.run('UPDATE orders SET total_twd = total_twd - ? WHERE order_id = ?', childGoods, parent.order_id);
-  // 母單在對帳單裡的話，子單也要掛在同一張對帳單，核帳時才會一起變成已付款。
-  if (parent.statement_id) {
-    await db.run('UPDATE statements SET order_ids = array_append(order_ids, ?) WHERE statement_id = ? AND NOT (? = ANY(order_ids))',
-      childId, parent.statement_id, childId);
-  }
+  // 母單在對帳單裡的話，子單也要掛在同一張對帳單，核帳時才會一起變成已付款 ——
+  // 對帳單和訂單的關聯就是 orders.statement_id（上面 INSERT 已經帶了）。
+  // 2026-12-21（QA A1）：以前還多寫一句 UPDATE statements SET order_ids…，statements 沒有這個欄位 → 母單有對帳單就 500。
   await db.run(
     `INSERT INTO ship_groups (ship_group_id, line_user_id, request_id, order_ids, pickup, pickup_addr, created_by, created_at)
      VALUES (?,?,?,?,?,?,?,?)`, groupId, r.line_user_id, r.request_id, [childId], dest.pickup, dest.pickup_addr, actor.line_user_id, now());
@@ -463,7 +461,7 @@ post('/api/v1/ship-groups/ship', async ({ actor, body }) => {
     throw err('UNPAID', `${unpaid.map((o) => o.order_id).join('、')} 還沒付款，需店主填寫原因後覆寫`, 409);
   }
   const shipped = [];
-  for (const o of todo) shipped.push(await shipOrder(actor, o, opts));
+  for (const o of todo) shipped.push(await shipOrder(actor, o, { ...opts, viaGroup: true }));
   await db.run("UPDATE ship_groups SET status = '已出貨', shipped_at = ? WHERE ship_group_id = ?", now(), g.ship_group_id);
   await audit.record({ actor: actor.line_user_id, action: 'ship_group.ship', target: g.ship_group_id,
     detail: { order_ids: shipped.map((s) => s.order_id), tracking_no: opts.trackingNo }, result: opts.overrideReason ? 'warn' : 'ok' });

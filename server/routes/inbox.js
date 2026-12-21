@@ -20,14 +20,16 @@ const KIND = {
   payment_reminder: ['付款提醒', 'stmt'], payment_received: ['付款成功', 'stmt'], transfer_verified: ['收到款項', 'stmt'],
   wish_broadcast: ['許願開喊單了', 'live'], quoted: ['報價好了', 'orders'], out_of_stock: ['缺貨通知', 'orders'],
   ship_request: ['出貨申請', 'orders'], bought: ['小幫手幫你買到了', 'cart'],
-  wish_auto: ['許願預算自動處理', 'wish'],
+  wish_auto: ['許願預算自動處理', 'wish'], cart_cancel: ['取消申請', 'cart'],
 };
 const MAX = 50;
 
 
 function shape(n) {
   const p = typeof n.payload === 'string' ? JSON.parse(n.payload) : (n.payload || {});
-  const [title, defaultPath] = KIND[n.kind] || ['通知', null];
+  const [kindTitle, defaultPath] = KIND[n.kind] || ['通知', null];
+  // 2026-12-21（QA A11）：payload 有寫標題就用（例如「取消申請已同意：〇〇」），沒有才用種類的名稱
+  const title = p.title || kindTitle;
   const text = p.text || (n.kind === 'statement' ? statementText(p) : '');
   const m = /[?&]path=([a-z_-]+)/i.exec(text);
   // 前台畫面不需要 LIFF 網址那一行（已經在 LIFF 裡了）；「查看訂單 👉」這種引導句也一起拿掉。

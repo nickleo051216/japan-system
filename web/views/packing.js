@@ -45,7 +45,8 @@ export async function render(root) {
       const items = h('div', { class: 'grid', style: 'grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:10px;margin-top:10px' });
       for (const i of o.items) {
         items.append(h('div', { style: 'text-align:center' },
-          h('img', { class: 'thumb lg', src: i.image_url, alt: i.name_zh, style: 'width:100%;height:96px' }),
+          i.image_url ? h('img', { class: 'thumb lg', src: i.image_url, alt: i.name_zh, style: 'width:100%;height:96px' })
+            : h('div', { class: 'thumb lg ph', style: 'width:100%;height:96px', role: 'img', 'aria-label': i.name_zh }, '📦'),
           h('div', { class: 'tiny', style: 'margin-top:4px' }, i.name_zh, i.size ? `（${i.size}）` : ''),
           h('div', { class: 'tiny muted' }, `×${i.qty}`)));
       }

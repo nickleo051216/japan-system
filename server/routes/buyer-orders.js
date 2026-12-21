@@ -81,6 +81,10 @@ bpost('/api/v1/orders/checkout', async ({ me, body }) => {
     `SELECT * FROM cart_items WHERE line_user_id = ? AND cart_id = ANY(?::text[])
        AND status IN ('pending','confirmed') ORDER BY created_at, cart_id`,
     me.line_user_id, ids);
+  // 2026-12-21（QA R1）：帶來的品項有任何一件已經結帳過（另一個分頁、重送）→ 409，不會只拿剩下的幾件再開一張
+  const done = await db.one(
+    "SELECT count(*) AS n FROM cart_items WHERE line_user_id = ? AND cart_id = ANY(?::text[]) AND status = 'ordered'", me.line_user_id, ids);
+  if (Number(done.n) > 0) throw err('CART_ALREADY_ORDERED', '這些品項已經結帳過了（或購物車有變動），請重新整理後再試', 409);
   if (!items.length) throw err('CART_NOT_FOUND', '購物車品項已不存在', 404);
   if (items.some((i) => i.status !== 'confirmed')) {
     throw err('NOT_CONFIRMED', '還有品項尚未確認，請先確認後再送出', 409);
@@ -124,6 +128,16 @@ bpost('/api/v1/orders/checkout', async ({ me, body }) => {
   const has024 = await schema.hasColumn('orders', 'recipient_name');
 
   const orderId = await db.tx(async () => {
+    // 2026-12-21（QA R1）：先在交易裡「認領」這批購物車品項（條件式 UPDATE 就是鎖）。
+    // 同一批品項同時結帳好幾次（兩個分頁、逾時重試換了 Idempotency-Key、不同的 Vercel 實例）：
+    // 第一個改到全部、其他的改不到 → 409，整個交易作廢，不會多開訂單。
+    const claimed = await db.run(
+      `UPDATE cart_items SET status = 'ordered'
+        WHERE line_user_id = ? AND cart_id = ANY(?::text[]) AND status = 'confirmed'`,
+      me.line_user_id, items.map((i) => i.cart_id));
+    if (Number(claimed.changes) !== items.length) {
+      throw err('CART_ALREADY_ORDERED', '這些品項已經結帳過了（或購物車有變動），請重新整理後再試', 409);
+    }
     const id = await nextOrderId(db);
     const batch = await currentBatch();
     await db.run(
@@ -142,9 +156,6 @@ bpost('/api/v1/orders/checkout', async ({ me, body }) => {
         uid('IT'), id, i.name, i.qty, num(i.jpy_taxed), num(i.price_twd) || 0,
         i.source, i.image_url || null, ...(sized ? [i.size] : []));
     }
-    await db.run(
-      "UPDATE cart_items SET status = 'ordered' WHERE cart_id = ANY(?::text[])",
-      items.map((i) => i.cart_id));
     return id;
   });
   // 2026-12-21（第 3 輪 C）：每一項的價格都可信（priceTrusted，跟購物車的 price_trusted 同一支）、店主沒關自動報價
@@ -256,8 +267,9 @@ bget('/api/v1/statements/list', async ({ me }) => {
   // 未結算 = 已報價以上、還沒被歸進任何對帳單的訂單。
   const unbilled = await db.one(
     `SELECT count(*) AS count, coalesce(sum(total_twd), 0) AS amount FROM orders
-      WHERE line_user_id = ? AND statement_id IS NULL
+      WHERE line_user_id = ? AND statement_id IS NULL AND payment_status <> '已核對'
         AND status IN ('已報價','已購買','已到貨','已出貨','已送達')`, me.line_user_id);
+  // 2026-12-21（QA A4）：後台單張收款的單（已核對）不算未結算，不然前台一直顯示「現在就結帳」，按下去 409。
   return ok({
     statements: withOrders,
     unbilled: { count: unbilled.count, amount: num(unbilled.amount) || 0 },
@@ -309,10 +321,17 @@ bpost('/api/v1/statements/report-transfer', async ({ me, body }) => {
       `UPDATE statements SET payment_status = '待官方確認', payway = 'bank', last_five_matched = ?
         WHERE statement_id = ?`, last5, s.statement_id);
     // 留一筆待核對紀錄，店主在後台對帳時看得到 —— 光改狀態沒有金流軌跡。
-    await db.run(
-      `INSERT INTO payments (payment_id, statement_id, amount_twd, method, last5, received_at)
-       VALUES (?,?,?,'transfer',?,?)`,
-      uid('PAY'), s.statement_id, num(s.total_amount), last5, now());
+    // 2026-12-21（QA O9）：同一張對帳單重送（改末五碼、連按）只留一筆待核對，不會每送一次多一筆全額。
+    const upd = await db.run(
+      `UPDATE payments SET last5 = ?, received_at = ?
+        WHERE statement_id = ? AND method = 'transfer' AND reconciled_by IS NULL`,
+      last5, now(), s.statement_id);
+    if (Number(upd.changes) === 0) {
+      await db.run(
+        `INSERT INTO payments (payment_id, statement_id, amount_twd, method, last5, received_at)
+         VALUES (?,?,?,'transfer',?,?)`,
+        uid('PAY'), s.statement_id, num(s.total_amount), last5, now());
+    }
   });
   try {
     await db.run('UPDATE statements SET transfer_reported_at = ?, transfer_proof = coalesce(?, transfer_proof) WHERE statement_id = ?',
@@ -325,7 +344,9 @@ bpost('/api/v1/statements/report-transfer', async ({ me, body }) => {
   await ownerNotify.alert({ kind: 'transfer_reported', target: s.statement_id, ref: `${s.statement_id}:${last5}`,
     title: `${me.nickname || '客人'} 回報匯款 NT$${Math.round(num(s.total_amount)).toLocaleString('en-US')}，末五碼 ${last5}`,
     body: `對帳單 ${s.statement_id}，請到付款對帳核對${proof ? '（有附截圖）' : ''}` });
-  return ok(statementShape(await db.one('SELECT * FROM statements WHERE statement_id = ?', s.statement_id)));
+  // 2026-12-21（QA A5）：回應也要帶 order_ids（以前是 []，前台顯示「共 0 筆」）
+  const ids = await db.all('SELECT order_id FROM orders WHERE statement_id = ? ORDER BY order_id', s.statement_id);
+  return ok(statementShape({ ...(await db.one('SELECT * FROM statements WHERE statement_id = ?', s.statement_id)), order_ids: ids.map((o) => o.order_id) }));
 });
 
 // ---- 26 線上付款 -----------------------------------------------------------

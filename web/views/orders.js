@@ -1,4 +1,4 @@
-import { GET, POST, h, nt, dt, statusTag, toast, fail, modal, session, downloadCsv, twToday } from '../app.js';
+import { GET, POST, h, nt, dt, statusTag, toast, fail, modal, session, downloadCsv, twToday, thumb, SOURCE_ZH } from '../app.js';
 import { openCreateOrder } from './order-create.js';
 
 const STATUSES = ['待確認', '已報價', '已購買', '已到貨', '已出貨', '已送達', '缺貨', '已取消'];
@@ -57,6 +57,7 @@ export async function render(root, ctx) {
     else if (state.status) qs.set('status', state.status);
     if (state.batch) qs.set('batch', state.batch);
     if (state.q) qs.set('q', state.q);
+    if (ctx.query.shipped_within) qs.set('shipped_within', ctx.query.shipped_within);   // 首頁「即將到貨」
     const orders = await GET('/api/v1/orders/list?' + qs);
     tbody.innerHTML = '';
     if (!orders.length) { tbody.append(h('tr', {}, h('td', { colspan: '8', class: 'empty' }, '沒有符合的訂單'))); return; }
@@ -95,8 +96,9 @@ export async function render(root, ctx) {
     }
 
     body.append(h('table', {}, h('tbody', {}, ...o.items.map((i) => h('tr', {},
-      h('td', { style: 'width:60px' }, h('img', { class: 'thumb', src: i.image_url, alt: i.name_zh })),
-      h('td', {}, i.name_zh, i.size ? h('span', { class: 'tag', style: 'margin-left:6px' }, `尺寸 ${i.size}`) : null, h('div', { class: 'tiny muted' }, `${i.sku || '型錄外品項'}　${i.name_local || ''}`)),
+      h('td', { style: 'width:60px' }, thumb(i.image_url, i.name_zh)),
+      h('td', {}, i.name_zh, i.size ? h('span', { class: 'tag', style: 'margin-left:6px' }, `尺寸 ${i.size}`) : null,
+        h('div', { class: 'tiny muted' }, [i.sku || SOURCE_ZH[i.source] || '型錄外品項', i.name_local].filter(Boolean).join('　'))),
       h('td', {}, `×${i.qty}`),
       session.can('order.read.price')
         ? h('td', {}, Number(i.unit_price_twd) > 0 ? nt(i.unit_price_twd * i.qty) : h('span', { class: 'tag red' }, '未定價'))
@@ -128,9 +130,12 @@ export async function render(root, ctx) {
     if (locked && session.can('order.write') && ['待確認', '已報價'].includes(o.status)) {
       body.append(h('div', { class: 'small muted', style: 'margin-top:12px' }, `🔒 ${locked.reason}，不能改價或拆單。`));
     }
-    if (!locked && session.can('order.write') && ['待確認', '已報價'].includes(o.status)) {
+    // 2026-12-21（Nick 決定 Y11）：報價、改價只有店主。小幫手看到待確認的單顯示「等店主報價」。
+    if (!locked && session.can('price.write') && ['待確認', '已報價'].includes(o.status)) {
       actions.push({ label: o.status === '待確認' ? '報價' : '修改報價', primary: o.status === '待確認',
         onClick: (close) => { close(); quoteDialog(o); } });
+    } else if (!session.can('price.write') && o.status === '待確認') {
+      body.append(h('div', { class: 'small muted', style: 'margin-top:12px' }, '⏳ 等店主報價'));
     }
     if (!locked && session.can('order.write') && session.member.role === 'owner' && o.status === '已報價') {
       actions.push({ label: '拆單', onClick: (close) => { close(); splitDialog(o); } });

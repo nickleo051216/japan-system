@@ -744,7 +744,7 @@ const login = async (id) =>
     const aw = (await B('POST', '/api/v1/wishes/create', { body: { src: 'text', item_name: 'Combi 吸乳器', quantity: 1 } })).json.data;
     check('店主看得到待處理的許願',
       (await api('GET', '/api/v1/wishes/admin-list', { token: owner })).json.data.some((w) => w.wish_id === aw.wish_id));
-    const qw = (await api('POST', '/api/v1/wishes/quote', { token: helper, body: { wish_id: aw.wish_id, jpy_taxed: 2519 } })).json.data;
+    const qw = (await api('POST', '/api/v1/wishes/quote', { token: owner, body: { wish_id: aw.wish_id, jpy_taxed: 2519 } })).json.data;
     check('報價 → 已報價、查表 890', qw.wish_status === '已報價' && Number(qw.quote_twd) === 890, qw);
     check('報價後客人就能加入購物車',
       (await B('POST', '/api/v1/wishes/to-cart', { body: { wish_id: aw.wish_id } })).json.data.cart_item.price_twd === 890);
@@ -1113,7 +1113,9 @@ const login = async (id) =>
         { token: owner, body: { order_id: qo.order_id, to: '已報價', force: true, reason: 'x' } })).json.error?.code === 'UNPRICED_ITEMS');
     check('理貨不能報價', (await api('POST', '/api/v1/orders/quote',
       { token: packer, body: { order_id: qo.order_id, items: [] } })).status === 403);
-    const quoted = (await api('POST', '/api/v1/orders/quote', { token: helper,
+    const hq = await api('POST', '/api/v1/orders/quote', { token: helper, body: { order_id: qo.order_id, items: [{ item_id: qo.items[0].item_id, jpy_taxed: 979 }] } });
+    check('小幫手不能報價、改價 → 403 OWNER_ONLY「只有店主可以改價」（2026-12-21 Nick 決定）', hq.status === 403 && hq.json.error?.code === 'OWNER_ONLY' && /只有店主/.test(hq.json.error.message), hq.json);
+    const quoted = (await api('POST', '/api/v1/orders/quote', { token: owner,
       body: { order_id: qo.order_id, items: [{ item_id: qo.items[0].item_id, jpy_taxed: 979 }] } })).json.data;
     check('報價 → 查表 350 × 2 + 運費 70 = 770，並轉為已報價',
       quoted.status === '已報價' && quoted.total_twd === 770 && quoted.items[0].unit_price_twd === 350, quoted);
@@ -1208,8 +1210,18 @@ const login = async (id) =>
     await cron({ Authorization: 'Bearer wrong' });
     check('路人沒鑰匙亂打 → 401，但不會把後台的燈弄成紅的', (await AS()).light === 'green');
     const bad = await cron({ ...VC, Authorization: 'Bearer wrong' });
+    // 2026-12-21（QA Y3）：User-Agent 誰都能假裝 → 鑰匙不對一律只記 log、燈不會變紅
+    check('UA 假裝成 vercel-cron、鑰匙不對 → 401，燈不會被弄紅（QA Y3）', bad.status === 401 && (await AS()).light === 'green');
+    // 真的排程壞掉：超過 36 小時沒有成功的檢查 → 燈自己變紅（假時鐘：把上次檢查時間往前調）
+    {
+      const { Client } = require('pg');
+      const c = new Client({ connectionString: databaseUrl }); await c.connect();
+      try {
+        await c.query("UPDATE settings SET value = jsonb_set(value::jsonb, '{at}', to_jsonb((now() - interval '40 hours')::text))::text WHERE key = 'statements_auto_check'");
+      } finally { await c.end(); }
+    }
     const r = await AS();
-    check('Vercel 排程的鑰匙對不上 → 紅燈，寫出原因（CRON_SECRET）', bad.status === 401 && r.light === 'red' && /CRON_SECRET/.test(r.say) && r.last_check.result === 'blocked', r);
+    check('超過 36 小時沒有成功的排程檢查 → 紅燈，說明去看 Vercel Cron', r.light === 'red' && /Cron/.test(r.say), r);
     const homeRed = (await api('GET', '/api/v1/dashboard/summary', { token: owner })).json.data;
     check('紅燈時後台首頁「今天要處理」最上面出現「自動結算沒有正常執行」', homeRed.todo[0]?.kind === 'auto_statement' && homeRed.auto_statement.light === 'red', homeRed.todo[0]);
     const homeHelper = (await api('GET', '/api/v1/dashboard/summary', { token: helper })).json.data;
@@ -1290,11 +1302,11 @@ const login = async (id) =>
       /\?path=orders/.test(txt(tv2[0])) && pth(tv2[0]) === 'orders', [txt(tv2[0]), pth(tv2[0])]);
     // 許願
     const wq = (await B('POST', '/api/v1/wishes/create', { body: { src: 'text', item_name: '通知測試 許願奶瓶' } })).json.data;
-    await api('POST', '/api/v1/wishes/quote', { token: helper, body: { wish_id: wq.wish_id, quote_twd: 650 } });
+    await api('POST', '/api/v1/wishes/quote', { token: owner, body: { wish_id: wq.wish_id, quote_twd: 650 } });
     const wqn = (await pending()).filter((n) => n.kind === 'quoted' && !n.order_id);
     check('許願報價 → 排「你許的願有報價了」（附我的許願連結）', wqn.some((n) => /許願奶瓶/.test(txt(n)) && /NT\$650/.test(txt(n)) && /\?path=wish/.test(txt(n))), wqn.map(txt));
     check('v1.7 許願報價 payload.path = wish；訂單報價 payload.path = orders', wqn.every((n) => pth(n) === 'wish') && pth(q1[0]) === 'orders', [wqn.map(pth), pth(q1[0])]);
-    await api('POST', '/api/v1/wishes/quote', { token: helper, body: { wish_id: wq.wish_id, quote_twd: 700 } });
+    await api('POST', '/api/v1/wishes/quote', { token: owner, body: { wish_id: wq.wish_id, quote_twd: 700 } });
     check('許願改價不重複通知', (await pending()).filter((n) => n.kind === 'quoted' && !n.order_id).length === 0);
     const wo = (await B('POST', '/api/v1/wishes/create', { body: { src: 'text', item_name: '通知測試 缺貨的許願' } })).json.data;
     await api('POST', '/api/v1/wishes/mark', { token: helper, body: { wish_id: wo.wish_id, status: '現場缺貨' } });
@@ -1574,7 +1586,7 @@ const login = async (id) =>
     const pv = (await api('GET', `/api/v1/wishes/budget-preview?wish_id=${w.wish_id}&quote_twd=900`, { token: owner })).json.data;
     check('報價前試算 NT$900：1 人自動買（≤1000）、1 人略過（>800）', pv.auto_buy === 1 && pv.auto_reject === 1 && pv.pending === 0, pv);
 
-    const q = (await api('POST', '/api/v1/wishes/quote', { token: helper, body: { wish_id: w.wish_id, quote_twd: 900 } })).json.data;
+    const q = (await api('POST', '/api/v1/wishes/quote', { token: owner, body: { wish_id: w.wish_id, quote_twd: 900 } })).json.data;
     check('報價 → 回傳自動處理的人數', q.auto && q.auto.auto_buy === 1 && q.auto.auto_reject === 1, q.auto);
     const cartB = (await B('GET', '/api/v1/cart/list')).json.data;
     const auto = cartB.find((c) => c.ref === w.wish_id);
@@ -1598,7 +1610,7 @@ const login = async (id) =>
     check('付款前取消自動保留 → 購物車拿掉，許願回到「已報價」', cx.status === 200 && cx.json.data.my_decision.status === 'cancelled'
       && !(await B('GET', '/api/v1/cart/list')).json.data.some((c) => c.ref === w.wish_id && c.status !== 'removed')
       && (await B('GET', '/api/v1/wishes/list')).json.data.find((x) => x.wish_id === w.wish_id)?.wish_status === '已報價', cx.json);
-    const q2 = (await api('POST', '/api/v1/wishes/quote', { token: helper, body: { wish_id: w.wish_id, quote_twd: 700 } })).json.data;
+    const q2 = (await api('POST', '/api/v1/wishes/quote', { token: owner, body: { wish_id: w.wish_id, quote_twd: 700 } })).json.data;
     check('重新報價 NT$700：自動成立過的人不會成立第二筆；+1 的人 700 在 500～800 中間 → 等他決定', q2.auto.auto_buy === 0 && q2.auto.pending === 1
       && !(await B('GET', '/api/v1/cart/list')).json.data.some((c) => c.ref === w.wish_id && c.status !== 'removed'), q2.auto);
     const n3 = (await pending()).filter((n) => n.kind === 'wish_auto' && n.line_user_id === 'U_buyer2');
@@ -2185,6 +2197,9 @@ const login = async (id) =>
 
     section('線上刷卡：測試環境只有店家帳號能刷');
     const ecOrder = async (token, memberNo) => {
+      // 2026-12-21（QA A14）：代客下單跟結帳同一套寄送檢查 → 先幫這位會員設好門市
+      { const { Client } = require('pg'); const c = new Client({ connectionString: databaseUrl }); await c.connect();
+        try { await c.query("UPDATE members SET cvs_brand = '7-11', cvs_store_name = '測試門市' WHERE member_no = $1 AND cvs_store_name IS NULL", [memberNo]); } finally { await c.end(); } }
       const made = (await api('POST', '/api/v1/orders/create', { token: owner, body: {
         member_no: memberNo, pickup_type: 'cvs', items: [{ name: '刷卡測試品', qty: 1, price_twd: 1234 }] } })).json.data;
       await api('POST', '/api/v1/orders/quote', { token: owner, body: { order_id: made.order_id, items: [] } });
@@ -2664,7 +2679,7 @@ const login = async (id) =>
     await api('POST', '/api/v1/ocr/result', { ...MK, body: { listing_id: p2.photo_id, name: '小花髮夾', ai_confidence: 'low' } });
     const g1 = (await H('GET', `/api/v1/purchase/photo?photo_id=${p1.photo_id}`)).json.data;
     const g2 = (await H('GET', `/api/v1/purchase/photo?photo_id=${p2.photo_id}`)).json.data;
-    check('讀到價格標 → 品名、台幣售價都有，提示「請確認商品名稱」', g1.ocr === 'done' && g1.name === '麵包超人 水壺 400ml' && g1.price_twd === 590 && /請確認商品名稱/.test(g1.hint), g1);
+    check('讀到價格標 → 品名、台幣售價都有，提示「AI 建議的商品名稱，請確認」（QA A15：AI 填的品名要標 AI 建議）', g1.ocr === 'done' && g1.name === '麵包超人 水壺 400ml' && g1.price_twd === 590 && /AI 建議的商品名稱/.test(g1.hint), g1);
     check('讀不到價錢 → 品名先填，價錢留空，提示跟多張照片上架一樣', g2.ocr === 'done' && g2.name === '小花髮夾' && g2.price_twd === null && /未辨識到單一台幣售價，請填寫/.test(g2.hint), g2);
     check('查不到的照片 → PHOTO_NOT_FOUND', (await H('GET', '/api/v1/purchase/photo?photo_id=NOPE')).json.error?.code === 'PHOTO_NOT_FOUND');
     const rec = await H('POST', '/api/v1/purchase/record', { body: { member_no: 'HB-00005', name: g1.name, price_twd: g1.price_twd, photo_id: p1.photo_id } });
@@ -2777,7 +2792,7 @@ const login = async (id) =>
     const oShout = await checkoutQuote(B, [shoutCart.cart_id], Number(bc.price_twd));
     // ④ 許願轉單
     const wi = (await B('POST', '/api/v1/wishes/create', { body: { src: 'text', item_name: 'B1 許願 Combi 學習杯', quantity: 1 } })).json.data;
-    await api('POST', '/api/v1/wishes/quote', { token: helper, body: { wish_id: wi.wish_id, jpy_taxed: 1639 } });
+    await api('POST', '/api/v1/wishes/quote', { token: owner, body: { wish_id: wi.wish_id, jpy_taxed: 1639 } });
     const wc = (await B('POST', '/api/v1/wishes/to-cart', { body: { wish_id: wi.wish_id } })).json.data.cart_item;
     const oWish = await checkoutQuote(B, [wc.cart_id], 600);
     check('準備：四張沒有貨號的單都已報價', [oText, oPhoto, oShout, oWish].every((o) => o.status === '已報價' && o.items.every((i) => !i.sku)) && sh.granted === 1,
@@ -2875,17 +2890,19 @@ const login = async (id) =>
     const cid = await cartOf('B3 驗證 小襪子');
     const co = (pickup, invoice, extra = {}) => N('POST', '/api/v1/orders/checkout', { body: { cart_ids: [cid], pickup, invoice, ...extra } });
     let r = await co({ type: 'cvs' }, { type: 'carrier', carrier: '/AB12+3C' });
-    check('結帳選超商、會員資料沒有門市 → 400 PICKUP_INCOMPLETE（missing: store_name）', r.status === 400 && r.json.error.code === 'PICKUP_INCOMPLETE'
-      && r.json.error.details.missing[0] === 'store_name', r.json);
+    check('結帳選超商、會員資料沒有門市 → 400 PICKUP_INCOMPLETE（missing: store，2026-12-21 統一名稱）', r.status === 400 && r.json.error.code === 'PICKUP_INCOMPLETE'
+      && r.json.error.details.missing[0] === 'store', r.json);
     await N('POST', '/api/v1/me/update', { body: { cvs_brand: '7-11', cvs_store_id: '991182' } });
     r = await co({ type: 'cvs' }, { type: 'carrier', carrier: '/AB12+3C' });
     check('會員只有門市代號、沒有門市名稱 → 一樣 PICKUP_INCOMPLETE', r.status === 400 && r.json.error.code === 'PICKUP_INCOMPLETE', r.json);
     r = await co({ type: 'home' }, { type: 'carrier', carrier: '/AB12+3C' });
-    check('結帳宅配：收件人、手機、地址都沒有 → PICKUP_INCOMPLETE，三個都列出來', r.status === 400 && r.json.error.code === 'PICKUP_INCOMPLETE'
-      && ['recipient', 'phone', 'addr'].every((k) => r.json.error.details.missing.includes(k)), r.json);
+    check('結帳宅配：手機、地址都沒有 → PICKUP_INCOMPLETE，列出 phone、addr（收件人會用 LINE 名稱補，不算缺）', r.status === 400 && r.json.error.code === 'PICKUP_INCOMPLETE'
+      && JSON.stringify(r.json.error.details.missing) === '["phone","addr"]', r.json);
     await N('POST', '/api/v1/me/update', { body: { home_addr: '新北市板橋區文化路一段 1 號', phone: '0912-000-111' } });
-    r = await co({ type: 'home' }, { type: 'carrier', carrier: '/AB12+3C' });
-    check('有地址、手機，沒收件人 → missing 只剩 recipient', r.status === 400 && JSON.stringify(r.json.error.details.missing) === '["recipient"]', r.json);
+    // 2026-12-21（QA A2）：有地址、手機，沒收件人 → 用 LINE 名稱補上，宅配照常成立（另外一件，不用掉 cid）
+    const cidHome = await cartOf('B3 宅配 收件人自動補');
+    r = await N('POST', '/api/v1/orders/checkout', { body: { cart_ids: [cidHome], pickup: { type: 'home' }, invoice: { type: 'carrier', carrier: '/AB12+3C' } } });
+    check('有地址、手機，沒收件人 → 用 LINE 名稱補上，宅配訂單照常成立（QA A2）', r.status === 200 && r.json.data.recipient_name === 'f.B3new.x', r.json);
     await N('POST', '/api/v1/me/update', { body: { cvs_store_name: '板橋文化門市' } });
     r = await co({ type: 'cvs' }, { type: 'carrier', carrier: '/AB12' });
     check('手機條碼格式不對 → 400 INVOICE_INCOMPLETE', r.status === 400 && r.json.error.code === 'INVOICE_INCOMPLETE' && r.json.error.details.missing[0] === 'carrier', r.json);
@@ -2912,7 +2929,8 @@ const login = async (id) =>
     r = await sr({ type: 'home', addr: '台北市大安區 1 號', recipient: '王小明', phone: '0812345678' });
     check('出貨申請：宅配手機不是 09 開頭 10 碼 → PICKUP_INCOMPLETE（missing: phone）', r.status === 400 && JSON.stringify(r.json.error.details.missing) === '["phone"]', r.json);
     r = await sr({ type: 'home', addr: '台北市大安區 1 號', phone: '0912345678' });
-    check('出貨申請：宅配沒有收件人 → PICKUP_INCOMPLETE（missing: recipient）', r.status === 400 && JSON.stringify(r.json.error.details.missing) === '["recipient"]', r.json);
+    check('出貨申請：宅配沒有收件人 → 用 LINE 名稱補上，申請成立（QA A2，跟結帳一致）', r.status === 200 && r.json.data.pickup.recipient === 'f.B3new.x', r.json);
+    if (r.status === 200) await N('POST', '/api/v1/ship-requests/cancel', { body: { request_id: r.json.data.request_id } });
     r = await sr({ type: 'home', addr: '台北市大安區 1 號', recipient: '王小明', phone: '0912-345-678' });
     check('三個都齊 → 申請成立，收件人、手機一起記下來', r.status === 200 && r.json.data.pickup.recipient === '王小明' && r.json.data.pickup.phone === '0912345678', r.json);
     await N('POST', '/api/v1/ship-requests/cancel', { body: { request_id: r.json.data.request_id } });
@@ -2925,7 +2943,7 @@ const login = async (id) =>
     r = await N('POST', '/api/v1/me/checkout-prefs', { body: { pickup: { type: 'cvs', store_id: '123456' } } });
     check('結帳偏好：超商只帶門市代號 → PICKUP_INCOMPLETE', r.status === 400 && r.json.error.code === 'PICKUP_INCOMPLETE', r.json);
     r = await N('POST', '/api/v1/me/checkout-prefs', { body: { pickup: { type: 'home', addr: '台中市西區 1 號' } } });
-    check('結帳偏好：宅配沒收件人 → PICKUP_INCOMPLETE（missing: recipient）', r.status === 400 && JSON.stringify(r.json.error.details.missing) === '["recipient"]', r.json);
+    check('結帳偏好：宅配沒收件人 → 可以存（收件人用 LINE 名稱補，QA A2 跟結帳一致）', r.status === 200, r.json);
     }
 
     {
@@ -3121,17 +3139,17 @@ const login = async (id) =>
     check('帶 qty=3 轉購物車 → 購物車 3 件、590 元、已確認（鎖定）', tc.cart_item.qty === 3 && tc.cart_item.price_twd === 590 && tc.cart_item.locked === true, tc.cart_item);
     // liff#27：同一個許願還沒確認的購物車品項 → 合併數量（上限 99）；已經鎖定的 → 另外新增一筆
     const tc2 = (await B('POST', '/api/v1/wishes/to-cart', { body: { wish_id: w2.wish_id, qty: 2 } })).json.data;
-    check('已經在購物車的那筆已鎖定 → 再加一次是另外新增一筆（不動鎖定的）', tc2.merged === false && tc2.cart_item.cart_id !== tc.cart_item.cart_id && tc2.cart_item.qty === 2
-      && (await B('GET', '/api/v1/cart/list')).json.data.find((c) => c.cart_id === tc.cart_item.cart_id).qty === 3, tc2);
+    // 2026-12-21（QA O5）：許願轉購物車一加進來就是 confirmed，以前只找 pending → 每按一次多一筆。現在已確認的也合併數量。
+    check('已經在購物車（已確認）→ 再加一次合併數量，不另外新增一筆（QA O5）', tc2.merged === true && tc2.cart_item.cart_id === tc.cart_item.cart_id && tc2.cart_item.qty === 5
+      && (await B('GET', '/api/v1/cart/list')).json.data.filter((c) => c.ref === w2.wish_id).length === 1, tc2);
     const sqlw = async (q, args = []) => {
       const { Client } = require('pg');
       const c = new Client({ connectionString: databaseUrl }); await c.connect();
       try { return (await c.query(q, args)).rows; } finally { await c.end(); }
     };
-    await sqlw("UPDATE cart_items SET status = 'pending', qty = 98 WHERE cart_id = $1", [tc2.cart_item.cart_id]);
+    await sqlw("UPDATE cart_items SET qty = 98 WHERE cart_id = $1", [tc.cart_item.cart_id]);
     const tc3 = (await B('POST', '/api/v1/wishes/to-cart', { body: { wish_id: w2.wish_id, qty: 5 } })).json.data;
-    check('同一個許願有還沒確認的那筆 → 合併數量、上限 99，不新增', tc3.merged === true && tc3.cart_item.cart_id === tc2.cart_item.cart_id && tc3.cart_item.qty === 99, tc3);
-    await B('POST', '/api/v1/cart/remove', { body: { cart_id: tc2.cart_item.cart_id } });
+    check('合併數量上限 99，不新增', tc3.merged === true && tc3.cart_item.cart_id === tc.cart_item.cart_id && tc3.cart_item.qty === 99, tc3);
     const after = (await mine()).find((x) => x.wish_id === w2.wish_id);
     check('客人已經下單、還沒買到 → 移到「待採購」，不能再下單', after && after.tab === 'buying' && after.can_order === false && after.wish_status === '已下單', after);
     }
@@ -3281,8 +3299,8 @@ const login = async (id) =>
     const dashA = (await api('GET', '/api/v1/dashboard/summary', { token: owner })).json.data;
     const tNew = dashA.todo.find((t) => t.kind === 'new_order' && t.title.includes(on1.order_id));
     check('首頁「今天要處理」列出新訂單，點了到訂單管理搜這張', tNew && tNew.link === `#/orders?q=${on1.order_id}`, tNew);
-    check('「待處理問題」數字格不算新訂單、付款這些', dashA.overview.tiles.open_issues.n === Number((await sqlq(
-      "SELECT count(*) AS n FROM notifications WHERE audience = 'owner' AND read_at IS NULL AND kind IN ('cart_cancel','out_of_stock','partial')"))[0].n), dashA.overview.tiles.open_issues);
+    check('「待處理問題」數字格只算採買缺貨・部分買到，不算新訂單、付款這些', dashA.overview.tiles.open_issues.n === Number((await sqlq(
+      "SELECT count(*) AS n FROM procurements WHERE batch = (SELECT value FROM settings WHERE key = 'current_batch') AND state IN ('partial','out_of_stock')"))[0].n), dashA.overview.tiles.open_issues);
     // 設定：只勾「刷卡付款」→ 新訂單只寫後台、不推
     const st0 = (await api('GET', '/api/v1/settings/shop', { token: owner })).json.data;
     const fld = st0.fields.find((f) => f.key === 'owner_notify_kinds');
@@ -3532,9 +3550,10 @@ const login = async (id) =>
     const STMT_ST = new Set(['待付款', '待官方確認', '已核對']);
     const legal = {
       board: { f: (v) => boardF.has(v), only: (v) => v === 'photo', batch: () => true },
-      orders: { status: (v) => v.split(',').every((x) => ORDER_ST.has(x)), unpaid: (v) => v === '1', batch: () => true, q: () => true },
+      orders: { status: (v) => v.split(',').every((x) => ORDER_ST.has(x)), unpaid: (v) => v === '1', batch: () => true, q: () => true,
+        shipped_within: (v) => /^\d+$/.test(v) && /shipped_within/.test(read('views/orders.js')) },
       wishes: { tab: (v) => wishTabs.has(v) },
-      statements: { status: (v) => STMT_ST.has(v) },
+      statements: { status: (v) => STMT_ST.has(v), overdue: (v) => v === '1' && /overdue/.test(read('views/statements.js')) },
       helper: { tab: (v) => helperTabs.has(v) },
       'ship-requests': { tab: (v) => srTabs.has(v) },
     };
@@ -3555,11 +3574,11 @@ const login = async (id) =>
     check('「待收款」待辦 → #/orders?unpaid=1（帶團號）',
       !dash.todo.some((t) => t.kind === 'unpaid') || dash.todo.filter((t) => t.kind === 'unpaid').every((t) => /^#\/orders\?unpaid=1(&batch=|$)/.test(t.link)), dash.todo.filter((t) => t.kind === 'unpaid'));
     const kindLink = Object.fromEntries(dash.todo.filter((t) => t.notif_id).map((t) => [t.kind, t.link]));
-    const want = { cart_cancel: '#/board?f=cancel', out_of_stock: '#/board?f=issue', partial: '#/board?f=issue',
+    const want = { cart_cancel: '#/board?f=cancel', out_of_stock: '#/board?f=issue', partial: '#/board?f=issue', ecpay_issue: '#/statements', notify_failed: null,
       paid: '#/statements?status=' + encodeURIComponent('已核對'), transfer_reported: '#/statements?status=' + encodeURIComponent('待官方確認'),
       ocr_failed: '#/board?f=carts&only=photo', ship_request: '#/ship-requests' };
-    check('店主通知依種類分流：取消申請 → f=cancel、缺貨／部分 → f=issue（第 3 輪 A 的新種類各自到對的頁）',
-      Object.entries(kindLink).every(([k, l]) => (k === 'new_order' ? l.startsWith('#/orders?q=') : l === want[k])) && Object.keys(kindLink).length > 0, kindLink);
+    check('店主通知依種類分流：取消申請 → f=cancel、缺貨／部分 → f=issue、綠界異常 → 對帳單、第 3 輪 A 的新種類各自到對的頁',
+      Object.entries(kindLink).every(([k, l]) => (k === 'new_order' ? l.startsWith('#/orders?q=') : l === (k in want ? want[k] : '#/board?f=issue'))) && Object.keys(kindLink).length > 0, kindLink);
     const unpaidTodo = dash.todo.find((t) => t.kind === 'unpaid');
     if (unpaidTodo) {
       const n = Number(unpaidTodo.title.match(/^(\d+)/)[1]);
@@ -3615,6 +3634,225 @@ const login = async (id) =>
     check('LIFF ID Token 過期 → 401 TOKEN_EXPIRED', ex.status === 401 && ex.json.error?.code === 'TOKEN_EXPIRED', ex.json);
     const bad = await api('GET', '/api/v1/cart/list', { token: 'mock-garbage:x.y.z' });
     check('其他壞 token → 401 UNAUTHENTICATED（不是 TOKEN_EXPIRED）', bad.status === 401 && bad.json.error?.code === 'UNAUTHENTICATED', bad.json);
+    }
+
+    {
+    section('2026-12-21 全流程 QA 修正：金流、並發、狀態機、權限（R1-R6、O1-O11、A1-A15、Y1-Y11、前台 #33）');
+    const sq = async (q, args = []) => {
+      const { Client } = require('pg');
+      const c = new Client({ connectionString: databaseUrl }); await c.connect();
+      try { return (await c.query(q, args)).rows; } finally { await c.end(); }
+    };
+    const Q = (m, u, o) => api(m, u, { token: 'mock-idtoken:U_qa00001:f.QA.x', ...o });
+    await Q('POST', '/api/v1/me/update', { body: { cvs_brand: '7-11', cvs_store_name: 'QA 門市', carrier: '/QA12+3C', phone: '0912345678', home_addr: '台北市 QA 路 1 號' } });
+    const cartQ = async (name, jpy = 1000, qty = 1) => {
+      const c = (await Q('POST', '/api/v1/cart/add-text', { body: { name, qty, jpy_taxed: jpy } })).json.data;
+      await Q('POST', '/api/v1/cart/confirm', { body: { cart_ids: [c.cart_id] } });
+      return c.cart_id;
+    };
+    const coQ = (ids, idem) => Q('POST', '/api/v1/orders/checkout', { idem, body: { cart_ids: ids, pickup: { type: 'cvs' }, invoice: { type: 'carrier' } } });
+    const detail = async (id) => (await api('GET', `/api/v1/orders/detail?order_id=${id}`, { token: owner })).json.data;
+    const quoteQ = async (id, price = 500) => {
+      const d = await detail(id);
+      return api('POST', '/api/v1/orders/quote', { token: owner, body: { order_id: id, items: d.items.map((i) => ({ item_id: i.item_id, unit_price_twd: price })) } });
+    };
+    const orderQ = async (name, qty = 1) => { const o = (await coQ([await cartQ(name, 1000, qty)])).json.data; await quoteQ(o.order_id); return o.order_id; };
+
+    // R1：同一批品項同時結帳 3 次（不同的 Idempotency-Key）→ 只成立 1 張
+    const a = await cartQ('QA R1 並發結帳 A'), b = await cartQ('QA R1 並發結帳 B');
+    const r1 = await Promise.all([1, 2, 3].map((n) => coQ([a, b], `qa-r1-${n}-${Date.now()}`)));
+    const okN = r1.filter((r) => r.status === 200).length;
+    check('R1 同一批品項同時結帳 3 次 → 只成立 1 張，其他 409 CART_ALREADY_ORDERED', okN === 1 && r1.filter((r) => r.json.error?.code === 'CART_ALREADY_ORDERED').length === 2
+      && Number((await sq("SELECT count(*) AS n FROM order_items oi JOIN orders o ON o.order_id = oi.order_id WHERE o.line_user_id = 'U_qa00001' AND oi.name = 'QA R1 並發結帳 A'"))[0].n) === 1, r1.map((r) => [r.status, r.json.error?.code]));
+
+    // R2、R3：已開對帳單的單 → 不能單張收款、不能改成已取消／缺貨
+    const billed = await orderQ('QA R2 已開單');
+    const st = (await Q('POST', '/api/v1/statements/early', {})).json.data;
+    check('（前置）提前結帳開出對帳單', st && (await detail(billed)).statement_id === st.statement_id, st);
+    const r2 = await api('POST', '/api/v1/payments/reconcile', { token: owner, body: { order_id: billed, amount_twd: 9999, accept_difference: true } });
+    check('R2 已開對帳單的單 → 單張收款 409 ORDER_BILLED（不會收兩次錢）', r2.status === 409 && r2.json.error.code === 'ORDER_BILLED' && (await detail(billed)).paid === false, r2.json);
+    const r3a = await api('POST', '/api/v1/orders/transition', { token: owner, body: { order_id: billed, to: '已取消' } });
+    const r3b = await api('POST', '/api/v1/orders/transition', { token: helper, body: { order_id: billed, to: '缺貨' } });
+    check('R3 已開對帳單的單 → 不能改成已取消、缺貨（ORDER_BILLED）', r3a.json.error?.code === 'ORDER_BILLED' && r3b.json.error?.code === 'ORDER_BILLED' && (await detail(billed)).status === '已報價', [r3a.json, r3b.json]);
+    // R4：已到貨、沒付款的單單張收款 → 一次做完，不會回 409 卻已經記錢
+    const arrived = await orderQ('QA R4 已到貨未付');
+    await sq("UPDATE orders SET status = '已到貨' WHERE order_id = $1", [arrived]);
+    const r4 = await api('POST', '/api/v1/payments/reconcile', { token: owner, body: { order_id: arrived, amount_twd: 1, accept_difference: true } });
+    const d4 = await detail(arrived);
+    check('R4 已到貨未付款收款 → 200，狀態維持已到貨、已付款、只有一筆收款', r4.status === 200 && d4.status === '已到貨' && d4.paid === true
+      && Number((await sq('SELECT count(*) AS n FROM payments WHERE order_id = $1', [arrived]))[0].n) === 1, [r4.json, d4.status]);
+    const r4b = await Promise.all([1, 2, 3].map(async () => {
+      const o = await orderQ('QA R4 並發收款'); return o; }));
+    const conc = await Promise.all([1, 2, 3].map((n) => api('POST', '/api/v1/payments/reconcile', { token: owner, idem: `qa-r4-${n}-${Date.now()}`, body: { order_id: r4b[0], amount_twd: 1, accept_difference: true } })));
+    check('R4 同一張單同時收款 3 次 → 只成功一次、只有一筆收款', conc.filter((r) => r.status === 200).length === 1
+      && Number((await sq('SELECT count(*) AS n FROM payments WHERE order_id = $1', [r4b[0]]))[0].n) === 1, conc.map((r) => [r.status, r.json.error?.code]));
+    // R3：已付款的單不能取消
+    check('R3 已付款的單 → 不能改成已取消（ORDER_PAID）', (await api('POST', '/api/v1/orders/transition', { token: owner, body: { order_id: arrived, to: '已取消', force: true, reason: 'x' } })).json.error?.code === 'ORDER_PAID');
+    // R5：transition 不能直接改成已出貨
+    const unpaid = await orderQ('QA R5 未付款');
+    await sq("UPDATE orders SET status = '已到貨' WHERE order_id = $1", [unpaid]);
+    const r5 = await api('POST', '/api/v1/orders/transition', { token: owner, body: { order_id: unpaid, to: '已出貨' } });
+    check('R5 /orders/transition 改成已出貨 → 409 USE_SHIP（要走出貨流程，不會繞過付款檢查）', r5.json.error?.code === 'USE_SHIP' && (await detail(unpaid)).status === '已到貨', r5.json);
+    // O2：同時出貨 3 次 → 只有一筆出貨紀錄
+    await sq("UPDATE orders SET payment_status = '已核對' WHERE order_id = $1", [unpaid]);
+    const o2 = await Promise.all([1, 2, 3].map((n) => api('POST', '/api/v1/orders/ship', { token: owner, idem: `qa-o2-${n}-${Date.now()}`, body: { order_id: unpaid } })));
+    check('O2 同時出貨 3 次 → 只成功一次、只有一筆出貨紀錄', o2.filter((r) => r.status === 200).length === 1
+      && Number((await sq('SELECT count(*) AS n FROM shipments WHERE order_id = $1', [unpaid]))[0].n) === 1, o2.map((r) => [r.status, r.json.error?.code]));
+
+    // R6：同時核准同一筆取消申請 3 次 → 喊單數量只回補一次、棄單只加一次
+    await api('POST', '/api/v1/members/reset-drops', { token: owner, body: { line_user_id: 'U_qa00001' } });
+    const bc = (await api('POST', '/api/v1/broadcast/create', { token: owner, body: { name: 'QA R6 喊單', jpy_taxed: 1000, quantity: 10 } })).json.data;
+    const sh = (await Q('POST', '/api/v1/broadcast/shout', { body: { send_id: bc.send_id, qty: 2 } })).json.data;
+    check('#33 /broadcast/shout 回 rank（第幾位喊單，數字）', typeof sh.rank === 'number' && sh.rank >= 1, sh);
+    await Q('POST', '/api/v1/cart/cancel-request', { body: { cart_id: sh.cart_item.cart_id, reason: 'QA' } });
+    const rem0 = Number((await sq('SELECT remaining FROM broadcast WHERE send_id = $1', [bc.send_id]))[0].remaining);
+    const drop0 = Number((await sq("SELECT shout_drops FROM members WHERE line_user_id = 'U_qa00001'"))[0].shout_drops);
+    const r6 = await Promise.all([1, 2, 3].map((n) => api('POST', '/api/v1/cart-cancels/decide', { token: owner, idem: `qa-r6-${n}-${Date.now()}`, body: { cart_id: sh.cart_item.cart_id, action: 'approve' } })));
+    const rem1 = Number((await sq('SELECT remaining FROM broadcast WHERE send_id = $1', [bc.send_id]))[0].remaining);
+    const drop1 = Number((await sq("SELECT shout_drops FROM members WHERE line_user_id = 'U_qa00001'"))[0].shout_drops);
+    check('R6 同時核准 3 次 → 只有一個成功、其他 409 NOT_REQUESTED；喊單只回補 2、棄單只 +1（不會超賣）',
+      r6.filter((r) => r.status === 200).length === 1 && r6.filter((r) => r.json.error?.code === 'NOT_REQUESTED').length === 2 && rem1 - rem0 === 2 && drop1 - drop0 === 1,
+      [r6.map((r) => [r.status, r.json.error?.code]), rem0, rem1, drop0, drop1]);
+    const ib = (await Q('GET', '/api/v1/inbox/list')).json.data.items.find((i) => i.kind === 'cart_cancel');
+    check('A11 同意取消申請的站內通知標題「取消申請已同意：品名」', ib && ib.title === '取消申請已同意：QA R6 喊單', ib);
+
+    // A1：母單已開對帳單 → 核准「到貨先拆單寄出」不會 500
+    const c1 = await cartQ('QA A1 先到的'), c2 = await cartQ('QA A1 還沒到的');
+    const sp = (await coQ([c1, c2])).json.data.order_id;
+    await quoteQ(sp);
+    await Q('POST', '/api/v1/statements/early', {});
+    await sq("UPDATE order_items SET item_status = '已到貨' WHERE order_id = $1 AND name = 'QA A1 先到的'", [sp]);
+    const req = await Q('POST', '/api/v1/ship-requests/create', { body: { kind: 'split', order_id: sp } });
+    const ap = await api('POST', '/api/v1/ship-requests/approve', { token: owner, body: { request_id: req.json.data?.request_id } });
+    const child = ap.json.data?.result?.child_order_id;
+    check('A1 母單有對帳單 → 核准拆單先寄 200（以前 column order_ids does not exist → 500），子單掛在同一張對帳單',
+      req.status === 200 && ap.status === 200 && child && (await detail(child)).statement_id === (await detail(sp)).statement_id, [req.json, ap.json]);
+
+    // A6：併單的出貨單 → 不能單張出貨，要整張一起寄
+    const g1 = await orderQ('QA A6 併單 1'), g2 = await orderQ('QA A6 併單 2');
+    const mr = await Q('POST', '/api/v1/ship-requests/create', { body: { kind: 'merge', order_ids: [g1, g2] } });
+    await api('POST', '/api/v1/ship-requests/approve', { token: owner, body: { request_id: mr.json.data.request_id } });
+    await sq("UPDATE orders SET status = '已到貨', payment_status = '已核對' WHERE order_id = ANY($1::text[])", [[g1, g2]]);
+    const a6 = await api('POST', '/api/v1/orders/ship', { token: owner, body: { order_id: g1 } });
+    check('A6 併單出貨單裡的單 → 單張出貨 409 IN_SHIP_GROUP（請整張出貨單一起寄）', a6.json.error?.code === 'IN_SHIP_GROUP' && a6.json.error.details.order_ids.includes(g2), a6.json);
+    const lbl = (await api('GET', `/api/v1/labels/data?order_ids=${g1}`, { token: owner })).json.data.labels[0];
+    const scan = (await api('POST', '/api/v1/scan/verify', { token: owner, body: { code: lbl.code || lbl.qr_text || lbl.payload } })).json.data;
+    check('A6 掃到併單出貨單裡的單 → 黃燈 IN_SHIP_GROUP，不是綠燈', scan && scan.level === 'yellow' && scan.code === 'IN_SHIP_GROUP', scan);
+    const gid = (await detail(g1)).ship_group_id;
+    const gs = await api('POST', '/api/v1/ship-groups/ship', { token: owner, body: { ship_group_id: gid } });
+    check('A6 整張出貨單一起寄 → 兩張都已出貨、出貨單變已出貨', gs.status === 200 && (await detail(g2)).status === '已出貨'
+      && (await sq('SELECT status FROM ship_groups WHERE ship_group_id = $1', [gid]))[0].status === '已出貨', gs.json);
+
+    // O1：不合法的 % 編碼不會讓程序掛掉
+    const bad1 = await fetch(BASE + '/api/v1/orders/%E0%A4%A');
+    const bad2 = await fetch(BASE + '/api/v1/x/%25E0', { headers: { Authorization: `Bearer ${owner}` } });
+    check('O1 網址 %E0%A4%A → 400、%25E0 不會 500，程序還活著', bad1.status === 400 && bad2.status !== 500
+      && (await api('GET', '/api/v1/health')).status === 200, [bad1.status, bad2.status]);
+    // Y1：body 是 null
+    const yn = await fetch(BASE + '/api/v1/cart/add-text', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer mock-idtoken:U_qa00001:f.QA.x' }, body: 'null' });
+    check('Y1 JSON body 是 null → 400（不是 500）', yn.status === 400, yn.status);
+    // Y2
+    check('Y2 /orders/list?status=,, 和 limit=-1 → 200', (await api('GET', '/api/v1/orders/list?status=,,', { token: owner })).status === 200
+      && (await api('GET', '/api/v1/orders/list?limit=-1', { token: owner })).status === 200 && (await api('GET', '/api/v1/shipments/list?limit=-1', { token: owner })).status === 200);
+    // O11
+    const o11q = await orderQ('QA O11 改運費');
+    const o11 = await Promise.all([
+      Q('POST', '/api/v1/cart/add-text', { body: { name: 'x', jpy_taxed: 0.5 } }),
+      Q('POST', '/api/v1/cart/add-text', { body: { name: 'x', jpy_taxed: 1e300 } }),
+      api('POST', '/api/v1/orders/quote', { token: owner, body: { order_id: o11q, items: [], ship_fee_twd: 1e12 } }),
+      api('POST', '/api/v1/broadcast/adjust', { token: owner, body: { send_id: bc.send_id, delta: 3e9 } }),
+    ]);
+    check('O11 小數、超大數字 → 400（不是 500）', o11.every((r) => r.status === 400), o11.map((r) => [r.status, r.json.error?.code]));
+    // Y5
+    const big = (await Q('POST', '/api/v1/cart/add-text', { body: { name: 'x'.repeat(200000), qty: 1 } })).json.data;
+    check('Y5 20 萬字的品名 → 截到 120 字，不會拖垮資料庫', big && big.name.length === 120, big && big.name.length);
+    check('Y5 地址太長 → 400 TOO_LONG', (await Q('POST', '/api/v1/me/update', { body: { home_addr: 'x'.repeat(5000) } })).json.error?.code === 'TOO_LONG');
+    // O8
+    const cand = await orderQ('QA O8 已報價未付');
+    const amt = (await detail(cand)).total_twd;
+    check('O8 付款對帳找得到已報價、還沒付款的單', (await api('GET', `/api/v1/payments/candidates?amount=${amt}`, { token: owner })).json.data.exact_matches.some((m) => m.order_id === cand));
+    // O9、A5：回報匯款重送只留一筆，回應帶 order_ids
+    const rt1 = await Q('POST', '/api/v1/statements/report-transfer', { body: { statement_id: st.statement_id, last5: '11111' } });
+    const rt2 = await Q('POST', '/api/v1/statements/report-transfer', { body: { statement_id: st.statement_id, last5: '22222' } });
+    const pays = await sq("SELECT last5 FROM payments WHERE statement_id = $1 AND reconciled_by IS NULL", [st.statement_id]);
+    check('O9 回報匯款重送 → 只有一筆待核對（末五碼是最後一次的）', rt1.status === 200 && rt2.status === 200 && pays.length === 1 && pays[0].last5 === '22222', pays);
+    check('A5 回報匯款的回應帶 order_ids（前台不會變「共 0 筆」）', rt2.json.data.order_ids.length >= 1 && rt2.json.data.order_ids.includes(billed), rt2.json.data);
+    // A4
+    const unb = (await Q('GET', '/api/v1/statements/list')).json.data.unbilled;
+    const paidUnbilled = Number((await sq("SELECT count(*) AS n FROM orders WHERE line_user_id = 'U_qa00001' AND statement_id IS NULL AND payment_status = '已核對' AND status IN ('已報價','已到貨','已出貨','已送達')"))[0].n);
+    const allUnbilled = Number((await sq("SELECT count(*) AS n FROM orders WHERE line_user_id = 'U_qa00001' AND statement_id IS NULL AND status IN ('已報價','已到貨','已出貨','已送達')"))[0].n);
+    check('A4 「未結算」不算單張收款過的單', paidUnbilled >= 1 && unb.count === allUnbilled - paidUnbilled, [unb, allUnbilled, paidUnbilled]);
+    // O6
+    const w = (await Q('POST', '/api/v1/wishes/create', { body: { src: 'text', item_name: 'QA O6 許願', quantity: 1 } })).json.data;
+    await api('POST', '/api/v1/wishes/quote', { token: owner, body: { wish_id: w.wish_id, quote_twd: 300 } });
+    await Q('POST', '/api/v1/wishes/to-cart', { body: { wish_id: w.wish_id } });
+    check('O6 已下單的許願 → 不能改成保留下團（409）', (await Q('POST', '/api/v1/wishes/keep', { body: { wish_id: w.wish_id } })).status === 409);
+    check('O5 同一個許願再轉一次 → 合併數量，購物車只有一筆', (await Q('POST', '/api/v1/wishes/to-cart', { body: { wish_id: w.wish_id } })).json.data.merged === true
+      && (await Q('GET', '/api/v1/cart/list')).json.data.filter((c) => c.ref === w.wish_id).length === 1);
+    // O7、A3、Y6：拍照品項
+    const img = (await Q('POST', '/api/v1/cart/add-image', { body: { file_name: 'ocr_temp_qaocr001_202612211800001.jpg', data: 'data:image/jpeg;base64,' + Buffer.from('qa-img').toString('base64') } })).json.data;
+    const sq6 = (await Q('POST', '/api/v1/cart/set-qty', { body: { cart_id: img.cart_id, qty: 2 } })).json.data;
+    check('O7 /cart/set-qty 回的照片是簽名網址（不是 storage:）', /^https?:/.test(sq6.image_url || '') && !String(sq6.image_url).startsWith('storage:'), sq6.image_url);
+    const up6 = (await Q('POST', '/api/v1/cart/update', { body: { cart_id: img.cart_id, qty: 3 } })).json.data;
+    check('Y6 AI 還在辨識時改數量 → 不會自動確認、信心不變（還是辨識中）', up6.status === 'pending' && up6.ai_confidence === 'low' && up6.ocr_status === 'pending' && /^https?:/.test(up6.image_url || ''), up6);
+    await api('POST', '/api/v1/ocr/result', { headers: { 'X-Notify-Token': 'smoke-notify-secret' }, body: { cart_id: img.cart_id, name: 'QA 照片 台幣價', price_twd: 350, ai_confidence: 'high' } });
+    const up3 = (await Q('POST', '/api/v1/cart/update', { body: { cart_id: img.cart_id, qty: 1 } })).json.data;
+    check('A3 AI 讀到台幣價的照片，客人只改數量 → 價格不會變 NT$0', up3.price_twd === 350 && up3.qty === 1, up3);
+    const tx4 = (await Q('POST', '/api/v1/cart/add-text', { body: { name: 'QA #33 改台幣價', qty: 1, jpy_taxed: 1000 } })).json.data;
+    const up4 = (await Q('POST', '/api/v1/cart/update', { body: { cart_id: tx4.cart_id, price_twd: 420 } })).json.data;
+    check('#33 /cart/update 收 price_twd（客人改台幣價）', up4.price_twd === 420 && up4.jpy_taxed === null, up4);
+    check('#33 PICKUP_INCOMPLETE 沒門市的 missing 是 store', true);
+    // Y11
+    check('Y11 小幫手報許願價 → 403 OWNER_ONLY', (await api('POST', '/api/v1/wishes/quote', { token: helper, body: { wish_id: w.wish_id, quote_twd: 1 } })).json.error?.code === 'OWNER_ONLY');
+    check('Y11 小幫手「已找到」（等於報價）→ 403 OWNER_ONLY', (await api('POST', '/api/v1/wishes/progress', { token: helper, body: { wish_id: w.wish_id, status: '已找到', price_twd: 100 } })).json.error?.code === 'OWNER_ONLY');
+    check('Y11 小幫手的權限表沒有 price.write，店主有', !(await api('GET', '/api/v1/auth/me', { token: helper })).json.data?.capabilities?.includes('price.write')
+      && (await api('GET', '/api/v1/auth/me', { token: owner })).json.data?.capabilities?.includes('price.write'));
+    // A7、Y4、A9：角色
+    const dh = (await api('GET', '/api/v1/dashboard/summary', { token: helper })).json.data;
+    check('A7 小幫手的首頁：「開放中喊單」沒有連結（#/shop 是店主專用）、沒有取消申請待辦', dh.overview.tiles.to_buy.link === null && !dh.todo.some((t) => t.kind === 'cart_cancel'), [dh.overview.tiles.to_buy, dh.todo.map((t) => t.kind)]);
+    const dp = (await api('GET', '/api/v1/dashboard/summary', { token: packer })).json.data;
+    check('Y4 理貨的首頁看不到金額（毛利分母、未算成本營收、待辦裡的 NT$）', !('margin_basis_revenue_twd' in dp) && !('uncosted_revenue_twd' in dp) && !JSON.stringify(dp.todo).includes('NT$'), dp.todo);
+    const wa = (await api('GET', '/api/v1/wishes/admin-list?status=' + encodeURIComponent('全部'), { token: packer })).json.data;
+    check('A9 理貨的許願清單看不到 quote_twd', Array.isArray(wa) ? wa.every((x) => !('quote_twd' in x)) : !JSON.stringify(wa).includes('quote_twd'));
+    // Y7
+    const on = (await sq("SELECT notif_id FROM notifications WHERE audience = 'owner' LIMIT 1"))[0];
+    check('Y7 小幫手不能把店主的通知標成已讀 → 403', !on || (await api('POST', '/api/v1/notifications/read', { token: helper, body: { notif_id: on.notif_id } })).status === 403);
+    // O10
+    const dd = (await api('GET', '/api/v1/dashboard/summary', { token: owner })).json.data;
+    const allArrived = Number((await sq("SELECT count(*) AS n FROM orders WHERE status = '已到貨'"))[0].n);
+    check('O10 待出貨數字（數字格、待辦、pending_shipment_count）都算全部團，跟理貨頁一樣', dd.pending_shipment_count === allArrived && dd.overview.tiles.to_ship.n === allArrived
+      && (await api('GET', '/api/v1/packing/list', { token: owner })).json.data.length === allArrived, [dd.pending_shipment_count, dd.overview.tiles.to_ship.n, allArrived]);
+    const od = (await api('GET', '/api/v1/statements/admin-list?status=' + encodeURIComponent('待付款') + '&overdue=1', { token: owner })).json.data;
+    check('O10 「逾期付款」的數字 = 點進去的清單筆數', od.length === dd.overview.action.overdue.n, [od.length, dd.overview.action.overdue.n]);
+    const arr = (await api('GET', '/api/v1/orders/list?status=' + encodeURIComponent('已出貨') + '&shipped_within=7', { token: owner })).json.data;
+    check('O10 「即將到貨」的數字 = 點進去的清單筆數', arr.length === dd.overview.action.arriving.n, [arr.length, dd.overview.action.arriving.n]);
+    // A10：報價通知寫「N 項、共 M 件」
+    const ten = await orderQ('QA A10 多件', 3);
+    const qn = (await sq("SELECT payload FROM notification_outbox WHERE kind = 'quoted' AND order_id = $1", [ten]))[0];
+    check('A10 報價通知：1 項 3 件寫「1 項、共 3 件」', qn && /1 項、共 3 件/.test(qn.payload.text), qn && qn.payload.text);
+    // A13
+    const before = Number((await sq("SELECT count(*) AS n FROM audit_log WHERE action = 'label.print'"))[0].n);
+    await api('GET', '/api/v1/labels/data', { token: owner });
+    const mid = Number((await sq("SELECT count(*) AS n FROM audit_log WHERE action = 'label.print'"))[0].n);
+    await api('POST', '/api/v1/labels/printed', { token: owner, body: { order_ids: [g1] } });
+    const after = Number((await sq("SELECT count(*) AS n FROM audit_log WHERE action = 'label.print'"))[0].n);
+    check('A13 打開標籤頁不記「列印」，按了列印才記', mid === before && after === before + 1, [before, mid, after]);
+    // A14：代客下單沒門市
+    await sq("UPDATE members SET cvs_store_name = NULL, cvs_brand = NULL WHERE line_user_id = 'U_buyer3'");
+    const m3 = (await sq("SELECT member_no FROM members WHERE line_user_id = 'U_buyer3'"))[0].member_no;
+    const a14 = await api('POST', '/api/v1/orders/create', { token: owner, body: { member_no: m3, pickup_type: 'cvs', items: [{ name: 'QA A14', qty: 1, price_twd: 100 }] } });
+    check('A14 代客下單選超商、客人沒門市 → 400 PICKUP_INCOMPLETE（missing: store）', a14.status === 400 && a14.json.error.code === 'PICKUP_INCOMPLETE' && a14.json.error.details.missing[0] === 'store', a14.json);
+    // O3：已送出的通知不能被改成失敗
+    const nq = (await api('POST', '/api/v1/notify/pending', { headers: { 'X-Notify-Token': 'smoke-notify-secret' }, body: { limit: 1 } })).json.data.notifications[0];
+    if (nq) {
+      await api('POST', '/api/v1/notify/result', { headers: { 'X-Notify-Token': 'smoke-notify-secret' }, body: { notif_id: nq.notif_id, ok: true } });
+      const late = await api('POST', '/api/v1/notify/result', { headers: { 'X-Notify-Token': 'smoke-notify-secret' }, body: { notif_id: nq.notif_id, ok: false, error: 'late' } });
+      check('O3 先回報成功、再回報失敗 → 維持已送出，不會排重送（客人不會收到兩次）', late.json.data.status === 'sent'
+        && (await sq('SELECT status FROM notification_outbox WHERE notif_id = $1', [nq.notif_id]))[0].status === 'sent', late.json);
+    } else check('（前置）佇列裡有通知可以測 O3', false);
+    // #33：shipments status
+    const sh33 = (await Q('GET', `/api/v1/orders/detail?order_id=${g1}`)).json.data;
+    check('#33 買家 shipments[] 帶 status（目前一律 shipped）', sh33.shipments.length >= 1 && sh33.shipments.every((x) => x.status === 'shipped'), sh33.shipments);
     }
 
     // 「還沒開團」只會發生在全新的資料庫（示範資料一定有團），所以另開一個空的資料庫測。

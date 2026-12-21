@@ -86,9 +86,15 @@ function serveFile(res, file) {
 /** 正在處理中的冪等請求（同一程序內）：鍵是「發話者 + Idempotency-Key」。 */
 const inFlight = new Map();
 
+/** 2026-12-21（QA O1）：網址裡有不合法的 % 編碼，decodeURIComponent 會丟 URIError —— 以前在 try 外面，整個程序掛掉。 */
+function safePath(url) {
+  try { return decodeURIComponent(url.pathname); } catch { return null; }
+}
+
 async function handleApi(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  const pathname = decodeURIComponent(url.pathname);
+  const pathname = safePath(url);
+  if (pathname === null) return httpLib.send(res, 400, httpLib.fail('BAD_URL', '網址格式不正確'));
 
   const idemKey = req.headers['idempotency-key'] || null;
   try {
@@ -171,7 +177,8 @@ async function handleApi(req, res) {
 /** Local server also serves the static frontend; on Vercel that is done by the CDN. */
 async function handleRequest(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  const pathname = decodeURIComponent(url.pathname);
+  const pathname = safePath(url);
+  if (pathname === null) { res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Bad Request'); return; }
 
   if (pathname.startsWith('/api/')) return handleApi(req, res);
 

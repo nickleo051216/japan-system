@@ -6,19 +6,26 @@ import { GET, POST, h, nt, dt, toast, fail, downloadCsv, twToday, modal } from '
  */
 export async function render(root, ctx) {
   const status = ctx.query.status || '';
-  const rows = await GET('/api/v1/statements/admin-list' + (status ? '?status=' + encodeURIComponent(status) : ''));
+  // 2026-12-21（QA O10）：首頁「逾期付款」點進來帶 overdue=1，只列逾期的
+  const overdue = ctx.query.overdue === '1';
+  const qs = new URLSearchParams({ ...(status ? { status } : {}), ...(overdue ? { overdue: '1' } : {}) }).toString();
+  const rows = await GET('/api/v1/statements/admin-list' + (qs ? '?' + qs : ''));
   let auto = null;
   try { auto = await GET('/api/v1/statements/auto-status'); } catch { /* 舊版後端 */ }
   if (auto) root.append(autoCard(auto));
 
   root.append(h('div', { class: 'card' },
     h('div', { class: 'card-head' }, h('h2', {}, '結算'), h('div', { class: 'spacer' }),
-      h('button', { class: 'btn primary', onClick: async () => {
+      h('button', { class: 'btn primary', onClick: async (e) => {
+        // 2026-12-21（QA A12）：送出時鎖住，連按不會再送一次蓋掉成功訊息
+        const btn = e.currentTarget;
+        if (btn.disabled) return;
+        btn.disabled = true; btn.textContent = '結算中…';
         try {
           const r = await POST('/api/v1/statements/generate', {});
           toast(r.created.length ? `已開出 ${r.created.length} 張對帳單，並排入 LINE 通知` : '沒有需要結算的訂單');
           ctx.reload();
-        } catch (e) { fail(e); }
+        } catch (err) { fail(err); btn.disabled = false; btn.textContent = '立即結算'; }
       } }, '立即結算'),
       h('button', { class: 'btn', onClick: async () => {
         try {

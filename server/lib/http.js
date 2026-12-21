@@ -31,7 +31,8 @@ function match(method, pathname) {
     const params = {};
     let ok = true;
     for (let i = 0; i < rp.length; i++) {
-      if (rp[i].startsWith(':')) params[rp[i].slice(1)] = decodeURIComponent(pp[i]);
+      // pathname 在 app.js 已經 decode 過一次，不要再 decode（%25E0 → 500，QA O1）
+      if (rp[i].startsWith(':')) params[rp[i].slice(1)] = pp[i];
       else if (rp[i] !== pp[i]) { ok = false; break; }
     }
     if (ok) return { route: r, params };
@@ -57,8 +58,11 @@ async function readJson(req) {
     chunks.push(c);
   }
   if (!chunks.length) return {};
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  let parsed;
+  try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
   catch { throw Object.assign(new Error('請求格式錯誤'), { status: 400, code: 'BAD_JSON' }); }
+  // 2026-12-21（QA Y1）：body 是 null、數字、字串、陣列 → 當成空物件，路由自己回 400，不會 500。
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
 }
 
 /** application/x-www-form-urlencoded → 物件。回調的內容不大，上限 64 KB。 */

@@ -25,11 +25,11 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 
 | 狀態 | 用途 | 錯誤碼 |
 |---|---|---|
-| 400 | 輸入格式錯 | `BAD_NAME` `BAD_QTY` `BAD_IMAGE` `BAD_FILE_NAME` `BAD_SRC` `BAD_URL` `BAD_INVOICE` `BAD_TAX_ID` `BAD_PICKUP` `PICKUP_INCOMPLETE` `INVOICE_INCOMPLETE` `BAD_LAST5` `BAD_PAYWAY` `BAD_PHONE` `BAD_CARRIER` `BAD_NICKNAME` `EMPTY_CART` `BAD_JSON` |
+| 400 | 輸入格式錯 | `BAD_NAME` `BAD_QTY` `BAD_IMAGE` `BAD_FILE_NAME` `BAD_SRC` `BAD_URL` `BAD_INVOICE` `BAD_TAX_ID` `BAD_PICKUP` `PICKUP_INCOMPLETE` `INVOICE_INCOMPLETE` `BAD_LAST5` `BAD_PAYWAY` `BAD_PHONE` `BAD_CARRIER` `BAD_NICKNAME` `EMPTY_CART` `BAD_JSON` `BAD_PRICE` `TOO_LONG` |
 | 401 | 未登入／token 失效 | `UNAUTHENTICATED`；LINE ID Token 過期是 `TOKEN_EXPIRED`（v2.4b：前台重新取 ID Token 再打一次，不用叫客人重開） |
 | 403 | 無權限 | `SUSPENDED`（棄單達上限，預設 1 次）`FORBIDDEN` |
 | 404 | 找不到 | `NOT_FOUND` `CART_NOT_FOUND` `ORDER_NOT_FOUND` `STATEMENT_NOT_FOUND` |
-| 409 | 業務規則不允許 | `SOLD_OUT` `DEADLINE_PASSED` `NOT_EDITABLE` `NOT_CONFIRMED` `NOT_QUOTED` `NOT_SPLITTABLE` `ILLEGAL_TRANSITION` `ALREADY_PAID` `NICKNAME_TAKEN` `CART_LOCKED` `NOT_LOCKED` `CANCEL_REJECTED` `OCR_PENDING` `CANCEL_PENDING` |
+| 409 | 業務規則不允許 | `SOLD_OUT` `DEADLINE_PASSED` `NOT_EDITABLE` `NOT_CONFIRMED` `NOT_QUOTED` `NOT_SPLITTABLE` `ILLEGAL_TRANSITION` `ALREADY_PAID` `NICKNAME_TAKEN` `CART_LOCKED` `NOT_LOCKED` `CANCEL_REJECTED` `OCR_PENDING` `CANCEL_PENDING` `CART_ALREADY_ORDERED` |
 | 5xx | 伺服器錯誤 | `INTERNAL`（前台只對 5xx 與網路錯誤自動重試） |
 
 ---
@@ -117,7 +117,8 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
   "items": [ { "item_id": "…", "name": "…", "qty": 1, "jpy_taxed": 2519, "unit_price_twd": 890,
                "item_status": "待採買|採買中|已到貨|缺貨", "source": "text", "image_url": "https://…（簽名網址）|null" } ],
   "status_log": [ { "to_status": "待確認", "ts": "…" } ],
-  "shipments": [ { "shipment_id": "…", "carrier": "tcat|cvs711|cvsfami", "tracking_no": "…", "shipped_at": "…", "eta": "…" } ] }
+  "shipments": [ { "shipment_id": "…", "carrier": "tcat|cvs711|cvsfami", "tracking_no": "…", "shipped_at": "…", "eta": "…",
+                   "status": "shipped|arrived_store|picked_up|returned" } ] }
 ```
 
 訂單進度（v2.5，028）：`待確認`（等店家報價）→ `已報價`（報好價、等採買）→ **`已購買`**（全部品項在日本買到了，還沒回台灣）→ `已到貨`（回到台灣，等出貨）→ `已出貨` → `已送達`。另有終點 `缺貨`、`已取消`。
@@ -215,7 +216,10 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 - **v2.4（2026-12-21）**：拍照下單 AI 還在辨識（`ocr_status: "pending"`）的不能確認。只送這一件 → `409 OCR_PENDING`「AI 還在辨識這張照片，好了再確認」；一次送好幾件 → 這幾件跳過，其他照常確認，`skipped: [{ cart_id, code: "OCR_PENDING", reason }]`。辨識失敗（`ocr_status: "failed"`）的照舊可以確認（待現場報價）。
 
 ### 8. `POST /cart/update`
-請求 `{ cart_id, name?, jpy_taxed?, qty?, note? }` → 重算 `price_twd`，狀態改 confirmed、信心改 high
+請求 `{ cart_id, name?, jpy_taxed?, price_twd?, qty?, note? }`
+- **v2.4c（2026-12-21）**：價格只在客人真的改價時才動 —— 帶 `jpy_taxed` → 照價目表重算 `price_twd`；帶 `price_twd`（台幣，正整數）→ 直接用、`jpy_taxed` 清空；兩個都沒帶 → 價格維持原樣（以前會用空的日幣重算，AI 讀到台幣價的照片一改數量就變 NT$0）。
+- 狀態改 confirmed、信心改 high；**例外**：AI 還在辨識的拍照品項，只改數量／備註不會自動確認（等辨識完）。
+- 金額不是 1～1,000,000 的整數 → `400 BAD_PRICE`；品名最多 120 字、備註 300 字（超過截掉）
 - 喊單品項 → `409 NOT_EDITABLE`
 
 ### 9. `POST /cart/set-qty`
@@ -235,7 +239,7 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 - 取消喊單前，前台可以提醒客人「取消後會暫停喊單資格」（`shout_drops + 1 >= drops_limit` 時）
 
 ### 11. `POST /broadcast/shout`
-請求 `{ send_id, qty }` → 回 `{ granted, remaining, rank, cart_item }`
+請求 `{ send_id, qty }` → 回 `{ granted, remaining, rank, cart_item }`（`rank`：這位客人是第幾位喊這一單，數字）
 - **必須呼叫資料庫函式 `shout()`**（列鎖＋原子扣量），不得在程式端讀→算→寫
 - 餘量 0 → `409 SOLD_OUT`；過截止 → `409 DEADLINE_PASSED`；棄單達上限（`drops_limit`，預設 1）→ `403 SUSPENDED`，訊息會寫實際次數與恢復方式
 - 同一會員同一喊單已在購物車 → 數量累加到同一筆（v1.6：同一個尺寸才合併，不同尺寸各一筆）
@@ -325,9 +329,9 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
   { "type": "cvs" }   // 只帶 type → 用會員資料的預設門市／宅配地址（跟結帳同一套）
   ```
   - 超商：一定要有 `store_name`（2026-12-07 起只有 `store_id` 不算）；都沒帶 = 用會員預設門市（`brand`、`addr` 也一起用預設），會員預設也沒有門市名稱 → `PICKUP_INCOMPLETE`。
-  - 宅配：`recipient`、`phone`（09 開頭 10 碼，`-` 和空白不算）、`addr` 三個必填（2026-12-07）。沒帶的用會員的 `recipient_name`／`phone`／`home_addr`（收件人不會拿 LINE 暱稱充數）。回傳的 `pickup` 多 `recipient`、`phone`。
+  - 宅配：`phone`（09 開頭 10 碼，`-` 和空白不算）、`addr` 必填。**v2.4c（2026-12-21）收件人不再必填**：沒帶就用會員的 `recipient_name` → LINE 顯示名稱 → 暱稱（結帳、出貨申請、結帳偏好一致）。
   - 不帶 `pickup` = 沿用訂單原本的寄送方式（跟 v1.6 一樣）。客人想順便改會員預設，請另外呼叫 `/me/update`。
-  - 錯誤：`400 BAD_PICKUP`（不是物件或 type 不是 cvs／home）、`400 PICKUP_INCOMPLETE`（`error.details.missing` 列出缺的欄位：`store_name`｜`recipient`｜`phone`｜`addr`）。
+  - 錯誤：`400 BAD_PICKUP`（不是物件或 type 不是 cvs／home）、`400 PICKUP_INCOMPLETE`（`error.details.missing` 列出缺的欄位：`store`（v2.4c 起，原本是 `store_name`）｜`phone`｜`addr`；`recipient` 已不會出現）。
   - 核准後：併單＝出貨單和底下每張單都改寄這裡；**超商↔宅配換了**，第一張單（這一箱）的運費照新方式重算（只有待付款、沒進對帳單才改）。
     拆單＝先寄的子訂單寄這裡，先寄運費照新方式算；母單剩下的品項照原地址。LINE 通知會寫「寄到：…」。
   - 前台不用再把「改宅配到府（地址…）」寫在 `note` 開頭；`note` 照存、照顯示。
@@ -496,6 +500,24 @@ BASE=https://<部署網址>/api/v1 node scripts/buyer-contract.test.js
 | 1 | AI 還在辨識的拍照品項不能確認：單件 → `409 OCR_PENDING`；多件 → 跳過，回應多 `skipped` | 7 |
 | 2 | 已經確認、還沒有價錢的拍照品項也會送去 AI 辨識（救回卡在「辨識中」的），辨識結果只填空的欄位（品名還是「拍照下單」、價錢空著），狀態不動 | 4（`ocr_status` 會從 pending 變 done） |
 | 3 | 申請取消中的品項不能結帳 → `409 CANCEL_PENDING`（`details.cart_ids`） | 18 |
+
+## 4.2c v2.4c 全流程 QA 修正（2026-12-21）
+
+| # | 變更 | 端點 |
+|---|---|---|
+| 1 | 同一批購物車品項同時結帳好幾次（兩個分頁、逾時重試換了 Idempotency-Key）→ 只成立一張，其他 `409 CART_ALREADY_ORDERED`。帶來的品項有任何一件已經結帳過也是這個錯 | 18 |
+| 2 | 宅配收件人不再必填（用 LINE 名稱補）；`PICKUP_INCOMPLETE` 的 `details.missing` 統一成 `store`｜`phone`｜`addr` | 18、30、42～43 |
+| 3 | `/cart/update` 收 `price_twd`；沒帶價格就不動價格；辨識中的照片改數量不會自動確認 | 8 |
+| 4 | `/cart/update`、`/cart/set-qty`、`/cart/cancel-request`、`/wishes/to-cart`、`/wishes/decide` 回的 CartItem 照片也是簽名網址（以前是 `storage:`） | 8、9、10b、15、38 |
+| 5 | `/wishes/to-cart`：同一個許願已經在購物車（不論確認了沒）→ 合併數量（上限 99），不再每按一次多一筆 | 15 |
+| 6 | `/wishes/keep`：已下單的許願 → `409 NOT_EDITABLE` | 16 |
+| 7 | `/statements/report-transfer` 重送只留一筆待核對；回應帶 `order_ids` | 25 |
+| 8 | `/statements/list` 的 `unbilled` 不算店家已經單張收款的單 | 24 |
+| 9 | `/broadcast/shout` 的 `rank` 是數字；`shipments[].status`（目前一律 `shipped`，串綠界物流後才有其他值） | 11、20 |
+| 10 | 文字欄位有長度上限：`/me/update` 太長 → `400 TOO_LONG`；許願 `quantity` 1～99 | 2、14 |
+| 11 | 網址有壞掉的 % 編碼 → `400 BAD_URL`；JSON body 是 `null`／陣列 → 當成空物件（各端點回自己的 400） | 全部 |
+
+`order.invoice`：照現在的格式回文字（例：「手機載具 /AB12+3C」「捐贈發票 168001」「統編 12345678 好好股份有限公司」「自然人憑證 AB12345678901234」），不是物件。
 
 ## 4.2b v2.4b 急件（2026-12-21，圖片過期、我的訂單照片、LIFF 形狀）
 

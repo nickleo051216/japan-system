@@ -69,11 +69,11 @@ export async function render(root, ctx) {
     { k: '付款與發票資料', x: t.payment_info, tone: 'purple', sub: '客人回報匯款，等你核對', cap: 'payment.reconcile' },
     { k: '進行中訂單', x: t.active_orders, sub: '這一團還沒送達的單', cap: 'order.read' },
     { k: '待收款金額', x: { n: nt(d.unpaid_twd), link: '#/orders?unpaid=1' + (d.batch ? `&batch=${encodeURIComponent(d.batch)}` : '') }, sub: '這一團還沒付款', cap: 'order.read.price', money: true },
-    { k: '七日內預計到貨', x: t.arriving_7d, sub: '運送中＋即將回台', cap: 'order.read' },
-    { k: '待處理問題', x: t.open_issues, sub: '缺貨、部分買到、取消申請', cap: 'order.read' },
+    { k: '七日內預計到貨', x: t.arriving_7d, sub: '7 天內寄出、還在路上', cap: 'order.read' },
+    { k: '待處理問題', x: t.open_issues, sub: '這一團缺貨、部分買到', cap: 'order.read' },
   ].filter((x) => x.x && session.can(x.cap));
   home.append(h('div', { class: 'tiles' }, ...TILES.map((x) =>
-    h('a', { href: x.x.link, class: 'tile ' + (x.tone || 'plain') + (!x.money && !Number(x.x.n) ? ' zero' : '') },
+    h(x.x.link ? 'a' : 'div', { href: x.x.link || undefined, class: 'tile ' + (x.tone || 'plain') + (!x.money && !Number(x.x.n) ? ' zero' : '') },
       h('div', { class: 'tk' }, x.k),
       h('div', { class: 'tn' + (x.money ? ' money' : '') }, String(x.x.n ?? 0)),
       h('div', { class: 'ts' }, x.sub, ' →')))));
@@ -90,7 +90,7 @@ export async function render(root, ctx) {
       h('div', { class: 'spacer' }), h('a', { class: 'tiny', href: '#/orders' }, '所有訂單 →')),
     h('div', { class: 'card-body' },
       h('div', { class: 'chips' }, ...CHIPS.map((c) =>
-        h('a', { class: 'chip' + (Number(c.x.n) ? ' hot' : ''), href: c.x.link }, `${c.k} `, h('b', {}, String(c.x.n))))),
+        h(c.x.link ? 'a' : 'span', { class: 'chip' + (Number(c.x.n) ? ' hot' : ''), href: c.x.link || undefined }, `${c.k} `, h('b', {}, String(c.x.n))))),
       anyAction ? null : h('div', { class: 'empty-soft' }, flower(28),
         h('div', {}, h('b', {}, '目前沒有需要優先確認的訂單'),
           h('div', { class: 'tiny muted' }, '新訂單進來、付款逾期或貨快到了，會出現在這裡。'))))));
@@ -107,7 +107,7 @@ export async function render(root, ctx) {
   for (const item of d.todo) {
     const [label, tone] = KIND[item.kind] || ['待辦', ''];
     list.append(h('div', { class: 'row', style: 'gap:8px;flex-wrap:nowrap' },
-      h('a', { class: 'todo-item', href: item.link, style: 'flex:1' },
+      h(item.link ? 'a' : 'div', { class: 'todo-item', href: item.link || undefined, style: 'flex:1' },
         h('span', { class: 'tag ' + tone }, label),
         h('div', { class: 't' }, h('div', {}, item.title), item.body ? h('div', { class: 'tiny muted' }, item.body) : null),
         h('span', { class: 'arrow', 'aria-hidden': 'true' }, '›')),

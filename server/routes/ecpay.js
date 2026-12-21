@@ -22,7 +22,15 @@ const drops = require('../lib/drops');
 const notify = require('../lib/notify');
 const ownerNotify = require('../lib/owner-notify');
 const { get, post, raw, ok, readForm, sendText } = require('../lib/http');
-const { uid } = require('../lib/ids');
+const { uid, now } = require('../lib/ids');
+
+/** 2026-12-21（QA Y8）：綠界回調的異常（金額對不上、重複付款）以前只寫稽核紀錄，店主看不到 → 發後台站內通知。 */
+async function ownerIssue(kind, title, body, target) {
+  try {
+    await db.run('INSERT INTO notifications (notif_id, audience, kind, title, body, target, created_at) VALUES (?,?,?,?,?,?,?)',
+      uid('ntf'), 'owner', kind, title, body, target, now());
+  } catch (e) { console.error('[ecpay] 店主通知寫不進去：', e.message); }
+}
 
 const err = (code, message, status = 400) => Object.assign(new Error(message), { code, status });
 const ntd = (v) => 'NT$' + Math.round(Number(v) || 0).toLocaleString('en-US');
@@ -82,6 +90,8 @@ async function handleReturn(p) {
     // 金額對不上不自動入帳，留給店主人工確認（跟手動核帳的 F-06 規則一樣）。
     await audit.record({ actor: 'ecpay', action: 'ecpay.ignored', target: s.statement_id,
       detail: { ...base, reason: 'amount_mismatch', got: Number(p.TradeAmt) }, result: 'warn' });
+    await ownerIssue('ecpay_issue', `${s.statement_id} 刷卡金額對不上，要人工確認`,
+      `綠界回傳 ${ntd(p.TradeAmt)}，對帳單是 ${ntd(trade.amount_twd)}。沒有自動入帳，請到「付款與發票」確認。`, s.statement_id);
     return '1|OK';
   }
 
@@ -102,7 +112,7 @@ async function handleReturn(p) {
       `UPDATE statements SET payment_status = '已核對', payway = 'credit', paid_at = now()
         WHERE statement_id = ? AND payment_status <> '已核對'`, s.statement_id);
     if (paid.changes === 0) { outcome = 'already_paid'; return; }
-    await db.run("UPDATE orders SET payment_status = '已核對', paid_at = now() WHERE statement_id = ?", s.statement_id);
+    await db.run("UPDATE orders SET payment_status = '已核對', paid_at = now() WHERE statement_id = ? AND status NOT IN ('已取消','缺貨')", s.statement_id);
     outcome = 'credited';
   });
   if (outcome === 'duplicate') return '1|OK';
@@ -111,6 +121,10 @@ async function handleReturn(p) {
   await audit.record({ actor: 'ecpay', action: 'ecpay.paid', target: s.statement_id,
     detail: { ...base, payment_type: result[3], double_paid: outcome === 'already_paid' },
     result: outcome === 'already_paid' ? 'warn' : 'ok' });
+  if (outcome === 'already_paid') {
+    await ownerIssue('ecpay_issue', `${s.statement_id} 重複付款，要退款`,
+      `對帳單之前已經付清，客人又刷卡付了 ${ntd(trade.amount_twd)}，請到綠界後台退款。`, s.statement_id);
+  }
   if (outcome === 'credited') {
     await drops.restoreIfPaidUp(s.line_user_id, 'ecpay');
     await notify.queue({ kind: 'payment_received', lineUserId: s.line_user_id, statementId: s.statement_id,
