@@ -35,6 +35,8 @@ const { round2 } = require('../lib/money');
 const { get, post, ok } = require('../lib/http');
 const { now, uid } = require('../lib/ids');
 const pk = require('../lib/pickup');
+const logistics = require('../lib/logistics');
+const schema = require('../lib/schema');
 const checkoutPrefs = require('../lib/checkout-prefs');
 const { bget, bpost, err, num } = require('./buyer');
 const { shipOrder } = require('./orders');
@@ -296,9 +298,16 @@ async function approveMerge(r, actor) {
   await db.run(
     `INSERT INTO ship_groups (ship_group_id, line_user_id, request_id, order_ids, pickup, pickup_addr, created_by, created_at)
      VALUES (?,?,?,?,?,?,?,?)`, groupId, r.line_user_id, r.request_id, r.order_ids, dest.pickup, dest.pickup_addr, actor.line_user_id, now());
+  // 2026-12-21（第 4 輪物流）：寄送地點變了 → 門市快照跟著換（不是地圖選的門市就清掉，建寄件單時會擋）
+  let lgDest;
+  if (p && (await schema.hasColumn('orders', 'logistics_dest'))) {
+    const d = logistics.destForPickup(await db.one('SELECT * FROM members WHERE line_user_id = ?', r.line_user_id), p);
+    lgDest = d ? JSON.stringify(d) : null;
+  }
   for (const o of orders) {
     if (p) {
       await db.run('UPDATE orders SET ship_group_id = ?, pickup = ?, pickup_addr = ? WHERE order_id = ?', groupId, dest.pickup, dest.pickup_addr, o.order_id);
+      if (lgDest !== undefined) await db.run('UPDATE orders SET logistics_dest = ?::jsonb WHERE order_id = ?', lgDest, o.order_id);
     } else {
       await db.run('UPDATE orders SET ship_group_id = ? WHERE order_id = ?', groupId, o.order_id);
     }
@@ -350,6 +359,11 @@ async function approveSplit(r, actor, extraFee) {
     childId, parent.line_user_id, parent.batch, STATUS.QUOTED, parent.payment_status, childGoods + fee, fee, parent.paid_at || null,
     parent.order_id, parent.statement_id || null, dest.pickup, dest.pickup_addr, parent.invoice,
     `由 ${parent.order_id} 拆出先寄（申請 ${r.request_id}）`, now());
+  // 2026-12-21（第 4 輪物流）：子單的門市快照：寄送地點沒變就沿用母單，變了就照新地點
+  if (await schema.hasColumn('orders', 'logistics_dest')) {
+    const childDest = p ? logistics.destForPickup(await db.one('SELECT * FROM members WHERE line_user_id = ?', parent.line_user_id), p) : (parent.logistics_dest || null);
+    await db.run('UPDATE orders SET logistics_dest = ?::jsonb WHERE order_id = ?', childDest ? JSON.stringify(childDest) : null, childId);
+  }
   await db.run('UPDATE order_items SET order_id = ? WHERE item_id = ANY(?::text[]) AND order_id = ?', childId, picks, parent.order_id);
   await db.run('UPDATE orders SET total_twd = total_twd - ? WHERE order_id = ?', childGoods, parent.order_id);
   // 母單在對帳單裡的話，子單也要掛在同一張對帳單，核帳時才會一起變成已付款 ——

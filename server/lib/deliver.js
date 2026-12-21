@@ -49,9 +49,15 @@ async function markDelivered(orderIds, { actor, reason }) {
  */
 async function autoDeliver() {
   const days = await autoDays();
+  // 2026-12-21（第 4 輪物流）：走綠界物流、還在路上／在門市等取貨／被退回的單不自動結案 ——
+  // 客人取件時物流狀態會回寫成已送達；退回的要店主處理。029 沒跑之前沒有這個欄位，照舊。
+  const viaLogistics = await require('./schema').hasColumn('orders', 'logistics_id');
+  const skipLogistics = viaLogistics
+    ? `AND NOT EXISTS (SELECT 1 FROM logistics_shipments ls WHERE ls.logistics_id = o.logistics_id AND ls.status IN ('created','shipped','arrived','returned'))`
+    : '';
   const due = await db.all(
     `SELECT o.order_id FROM orders o
-      WHERE o.status = ?
+      WHERE o.status = ? ${skipLogistics}
         AND coalesce((SELECT max(s.shipped_at) FROM shipments s WHERE s.order_id = o.order_id),
                      (SELECT max(l.ts) FROM order_status_log l WHERE l.order_id = o.order_id AND l.to_status = ?))
             < now() - make_interval(days => ?::int)

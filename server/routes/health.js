@@ -48,6 +48,7 @@ const REQUIRED_TABLES = [
 const REQUIRED_COLUMNS = [
   { table: 'cart_items', column: 'ocr_attempts', migration: '006_ocr_pipeline.sql', feature: '拍照辨識領不到工作' },
   { table: 'members', column: 'member_no', migration: '007_member_no.sql', feature: '會員編號與後台成員管理' },
+  { table: 'orders', column: 'logistics_id', migration: '029_ecpay_logistics.sql', feature: '綠界物流：電子地圖選門市、批次建寄件單、物流狀態回傳（沒跑之前物流開關打不開，照舊手動輸入門市）' },
   { table: 'cart_items', column: 'price_edited_by_buyer', migration: '028_order_bought.sql', feature: '訂單「已購買」階段、店主 LINE 通知、客人改價格的紀錄（沒跑之前買齊照舊直接變已到貨）' },
   { table: 'cart_items', column: 'cancel_status', migration: '027_cart_cancel.sql', feature: '購物車確認後鎖定、申請取消（沒跑之前確認過的品項照舊可以自己移除）' },
   { table: 'procurements', column: 'item_key', migration: '026_proc_no_sku.sql', feature: '沒有貨號的品項（拍照／文字／喊單／許願轉單）上連線採買清單' },

@@ -17,6 +17,7 @@ const { now, uid, nextOrderId } = require('../lib/ids');
 const storage = require('../lib/storage');
 const checkoutPrefs = require('../lib/checkout-prefs');
 const pk = require('../lib/pickup');
+const logistics = require('../lib/logistics');
 const schema = require('../lib/schema');
 const ownerNotify = require('../lib/owner-notify');
 const customerNotify = require('../lib/customer-notify');
@@ -62,6 +63,27 @@ function invoiceText(inv, me) {
   return `手機載具 ${carrier}`;
 }
 
+/**
+ * 2026-12-21（第 4 輪物流）：物流開著才檢查（沒開維持原本手動輸入門市）。
+ * 回這張單的門市快照（存進 orders.logistics_dest），物流沒開回 null。
+ */
+async function logisticsCheck(me, recipientIn) {
+  const s = await logistics.active();
+  if (!s) return null;
+  if (!me.cvs_map_at || !me.cvs_subtype || !me.cvs_store_id || !s.brands.includes(me.cvs_subtype)) {
+    throw Object.assign(err('PICKUP_INCOMPLETE', '超商取貨請用地圖選門市'), { details: { missing: ['store'], map_required: true } });
+  }
+  const name = String(recipientIn || me.recipient_name || me.display_name || '').trim();
+  if (!logistics.nameOk(name)) {
+    throw Object.assign(err('BAD_RECIPIENT_NAME', `收件人姓名要${logistics.NAME_RULE}（超商取貨時要對證件）`),
+      { details: { rule: logistics.NAME_RULE, value: name || null } });
+  }
+  if (!logistics.cellOk(String(me.phone || '').replace(/[\s-]/g, ''))) {
+    throw Object.assign(err('PICKUP_INCOMPLETE', '超商取貨要填手機（09 開頭 10 碼），包裹到店會傳簡訊'), { details: { missing: ['phone'] } });
+  }
+  return { subtype: me.cvs_subtype, store_id: me.cvs_store_id, store_name: me.cvs_store_name, addr: me.cvs_addr || null };
+}
+
 bpost('/api/v1/orders/checkout', async ({ me, body }) => {
   const ids = Array.isArray(body.cart_ids) ? body.cart_ids.map(String) : [];
   if (!ids.length) throw err('EMPTY_CART', '購物車是空的');
@@ -75,6 +97,8 @@ bpost('/api/v1/orders/checkout', async ({ me, body }) => {
   const recipientIn = (body.recipient_name !== undefined && body.recipient_name !== null && String(body.recipient_name).trim())
     ? String(body.recipient_name).trim().slice(0, 30) : null;
   pk.resolve(me, { type: pickupType, recipient: recipientIn || undefined });
+  // 2026-12-21（第 4 輪物流）：綠界物流開著、選超商 → 門市要用電子地圖選、收件人姓名和手機要符合綠界規則
+  const logisticsDest = pickupType === 'cvs' ? await logisticsCheck(me, recipientIn) : null;
   const invoice = invoiceText(filled.invoice, me);
 
   const items = await db.all(
@@ -146,6 +170,7 @@ bpost('/api/v1/orders/checkout', async ({ me, body }) => {
        VALUES (?,?,?,'待確認','待付款',?,?,?,?,?,?,?${has024 ? ',?' : ''})`,
       id, me.line_user_id, batch, subtotal + fee, fee,
       pickup, pickupAddr, invoice, filled.note || null, now(), ...(has024 ? [recipient] : []));
+    if (logisticsDest) await db.run('UPDATE orders SET logistics_dest = ? WHERE order_id = ?', JSON.stringify(logisticsDest), id);
     for (const i of items) {
       // 尺寸（012）有選才寫，正式庫還沒跑 012 時結帳照常。
       const sized = i.size !== undefined && i.size !== null;
@@ -238,9 +263,21 @@ bget('/api/v1/shipments/track', async ({ me, query }) => {
   const delivered = await db.one(
     "SELECT ts FROM order_status_log WHERE order_id = ? AND to_status = '已送達' ORDER BY ts DESC LIMIT 1",
     order.order_id);
+  // 2026-12-21（第 4 輪物流）：走綠界物流的單，貨態用綠界回傳的每一筆（不算 info 以外的都列，文字照綠界）
+  let lgEvents = null;
+  if (order.logistics_id) {
+    const evs = await db.all(
+      `SELECT e.rtn_code, e.rtn_msg, e.category, e.created_at, s.receiver_store_name FROM logistics_events e
+         JOIN logistics_shipments s ON s.logistics_id = e.logistics_id
+        WHERE e.logistics_id = ? ORDER BY e.created_at`, order.logistics_id).catch(() => []);
+    if (evs.length) {
+      lgEvents = evs.map((e) => ({ ts: e.created_at, status: e.rtn_msg || logistics.STATUS_ZH[e.category] || e.rtn_code,
+        place: ['arrived', 'picked_up'].includes(e.category) ? (e.receiver_store_name || order.pickup || '') : '', code: e.rtn_code, stage: e.category }));
+    }
+  }
   return ok(rows.map((s) => {
-    const events = [{ ts: s.shipped_at, status: '已出貨', place: s.carrier || '' }];
-    if (delivered) events.push({ ts: delivered.ts, status: '已送達', place: order.pickup || '' });
+    const events = lgEvents || [{ ts: s.shipped_at, status: '已出貨', place: s.carrier || '' }];
+    if (!lgEvents && delivered) events.push({ ts: delivered.ts, status: '已送達', place: order.pickup || '' });
     return {
       shipment_id: s.shipment_id, carrier: s.carrier, tracking_no: s.tracking_no,
       shipped_at: s.shipped_at, eta: s.eta, events,

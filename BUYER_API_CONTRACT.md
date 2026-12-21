@@ -1,4 +1,4 @@
-# 買家 API 合約（Buyer API Contract）v1.8
+# 買家 API 合約（Buyer API Contract）v1.8（變更紀錄到 v2.6）
 
 LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後端之間的**唯一邊界**。
 前台照這份呼叫，後端照這份實作。兩邊任何一邊要改，先改這份文件。
@@ -34,7 +34,7 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 
 ---
 
-## 2. 端點一覽（45 個）
+## 2. 端點一覽（47 個）
 
 | # | 方法 | 路徑 | 用途 | 備註 |
 |---|---|---|---|---|
@@ -87,6 +87,8 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 | 42 | GET | `/me/checkout-prefs` | 我的結帳偏好（v1.8） | members.checkout_prefs |
 | 43 | POST | `/me/checkout-prefs` | 改結帳偏好（v1.8） | members.checkout_prefs |
 | 44 | POST | `/cart/cancel-request` | 已鎖定的品項申請取消（v2.3，027） | cart_items |
+| 45 | GET | `/logistics/config` | 綠界物流有沒有開、可選哪些超商、收件人姓名規則（v2.6，029） | settings |
+| 46 | POST | `/logistics/map-init`（同一支也叫 `/logistics/cvs-map`） | 開綠界電子地圖選門市（v2.6，029） | logistics_map_sessions |
 
 所有端點**只回傳該 `line_user_id` 自己的資料**，不能透過參數查別人的。
 
@@ -118,7 +120,8 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
                "item_status": "待採買|採買中|已到貨|缺貨", "source": "text", "image_url": "https://…（簽名網址）|null" } ],
   "status_log": [ { "to_status": "待確認", "ts": "…" } ],
   "shipments": [ { "shipment_id": "…", "carrier": "tcat|cvs711|cvsfami", "tracking_no": "…", "shipped_at": "…", "eta": "…",
-                   "status": "shipped|arrived_store|picked_up|returned" } ] }
+                   "status": "shipped|arrived_store|picked_up|returned" } ],
+  "logistics": null } // v2.6（029）：有綠界寄件單時是物件，見 §4.0 第 6 項
 ```
 
 訂單進度（v2.5，028）：`待確認`（等店家報價）→ `已報價`（報好價、等採買）→ **`已購買`**（全部品項在日本買到了，還沒回台灣）→ `已到貨`（回到台灣，等出貨）→ `已出貨` → `已送達`。另有終點 `缺貨`、`已取消`。
@@ -434,7 +437,9 @@ InboxItem：`{ notif_id, kind, title, text, body, path, order_id, statement_id, 
 
 ### 23. `GET /shipments/track?order_id=`
 回 shipments 陣列，每筆附 `events: [{ ts, status, place }]`
-- `[待確認]` 貨態來源：物流商 API 或人工輸入
+- **定案（v2.6，029）**：貨態來源是**綠界物流**的狀態回傳（加上每天的補查）。走綠界寄件的單，`events` 是綠界回傳的每一筆：
+  `status` 是綠界的中文（例如「商品配達買家取貨門市」），`stage` 是 `shipped｜arrived｜picked_up｜returned｜info`，`code` 是綠界代碼，
+  到門市／取件那幾筆的 `place` 是門市名稱。沒有走綠界的單（手動出貨）照舊：已出貨＋已送達兩筆。
 
 ### 24. `GET /statements/list`
 回 `{ statements: [Statement], unbilled: { count, amount } }`
@@ -478,6 +483,26 @@ BASE=https://<部署網址>/api/v1 node scripts/buyer-contract.test.js
 **47/47 通過 = 前台可直接接上。**
 
 ---
+
+## 4.0 v2.6 第 4 輪（2026-12-21，綠界物流 C2C 超商店到店；029）
+
+店家在後台打開「綠界物流」之後才會生效；**沒打開時一切照舊**（手動輸入門市、`logistics` 是 `null`）。前台用 `GET /logistics/config` 的 `enabled` 判斷要不要顯示地圖。
+
+| # | 變更 | 端點 |
+|---|---|---|
+| 1 | **新端點 `GET /logistics/config`**：`{ enabled, brands:[{ subtype, brand, label }], receiver_name_rule }`。`brands` 只列店家開放的超商（`subtype` 是 `UNIMARTC2C｜FAMIC2C｜HILIFEC2C｜OKMARTC2C`，`brand` 是 `7-11｜全家｜萊爾富｜OK`）。沒開：`enabled:false`、`brands:[]` | 45 |
+| 2 | **新端點 `POST /logistics/map-init`**（`POST /logistics/cvs-map` 是同一支）：請求 `{ brand, return_url? , return_to?, device? }`。`brand` 送 `subtype` 或品牌名（`7-11｜全家｜萊爾富｜OK`）都可以；回跳二選一：`return_url` 完整網址（只收買家 LIFF 網址 `https://liff.line.me/{liffId}…` 開頭，或後端環境變數 `BUYER_RETURN_ORIGINS` 列的網域，其他回 `400 BAD_RETURN_URL`），或 `return_to` 代號 `checkout｜ship｜profile｜cart｜orders`；`device` 送 `pc` 才是電腦版地圖，預設手機版。回 `{ action, method:"POST", fields, session_id, expires_at }` → 前台**整頁表單 POST**（把 `fields` 原封不動送到 `action`，跟刷卡一樣）。地圖有效 30 分鐘、只能用一次。錯誤：`409 LOGISTICS_OFF`、`400 BAD_BRAND`、`409 BRAND_OFF`、`400 BAD_RETURN_TO`、`409 NOT_CONFIGURED`、`503 REPLY_URL_NOT_SET` | 46 |
+| 3 | **選完門市回到前台**：綠界把門市送回後端，後端寫進會員資料後 302 轉回 `return_url`（原本的參數保留）或 `{LIFF 網址}?path=<return_to>`，加上 `cvs=ok`；失敗是 `cvs=fail&reason=<原因>&cvs_msg=<給客人看的一句話>`（`expired` 過期、`already_used` 重複送出、`bad_signature`／`merchant_mismatch`／`subtype_mismatch`／`unknown_session` 資料不對、`no_store` 沒選門市、`error` 系統忙碌）。前台看到 `cvs=ok` 重新抓 `/me/profile` 就有新門市 | — |
+| 3b | **`/home/summary` 的 `shop` 多 `logistics_enabled`（boolean）、`logistics_brands`（例如 `["7-11","全家"]`）** | 3 |
+| 3c | **`/me/update` 的 `recipient_name`**：物流開著時要符合綠界規則（中文 2～5 個字，或英文 4～10 個字母），不符合 → `400 BAD_RECIPIENT_NAME`，`details.rule`。物流沒開照舊只限 30 字 | 2 |
+| 4 | **Member 多兩個欄位**：`cvs_subtype`（地圖選的超商子類型）、`cvs_from_map`（預設門市是不是用地圖選的）。客人在 `/me/update` 手動改了 `cvs_brand` 或 `cvs_store_id` → 兩個欄位清掉（`cvs_from_map:false`），要重新用地圖選 | 1、2 |
+| 5 | **結帳（物流開著、選超商時）多三個檢查**：門市不是地圖選的、或那家超商沒開放 → `400 PICKUP_INCOMPLETE`，`details: { missing:["store"], map_required:true }`；收件人姓名不符合綠界規則 → `400 BAD_RECIPIENT_NAME`，`details: { rule, value }`（規則：中文 2～5 個字，或英文 4～10 個字母，不能有數字、符號、空白）；手機不是 09 開頭 10 碼 → `400 PICKUP_INCOMPLETE`，`details.missing:["phone"]`。宅配不受影響 | 18 |
+| 6 | **Order 多 `logistics`**（沒有綠界寄件單是 `null`）：`{ logistics_id, provider:"ecpay", brand, service, store_id, store_name, store_addr, status, status_text, carrier_msg, status_at, arrived_at, picked_up_at, tracking_no, allpay_logistics_id, pickup_deadline, track_url }`。`status`：`created`（寄件單建好，店家還沒拿去超商寄）→ `shipped`（運送中）→ `arrived_store`（到門市，可取貨）→ `picked_up`（已取貨）；`returned`（沒取、退回店家）。`pickup_deadline`：取貨期限照綠界（Nick 定案：不自己算天數），**綠界的狀態回傳目前沒有給 → 一律 `null`**，前台顯示「已到門市，請盡快取貨」；以後綠界有給才會是 `YYYY-MM-DD`。`tracking_no` 是客人在超商官網查件用的號碼，`track_url` 是那家超商的查件頁 | 19、20 |
+| 7 | **`shipments[]` 跟著物流走**：`status` = `shipped｜arrived_store｜picked_up｜returned`（沒有走綠界的單一律 `shipped`，跟 v2.4c 一樣）；多 `store_name`、`pickup_deadline`、`arrived_at`、`picked_up_at`、`tracking_url`（沒走綠界的都是 `null`）。`carrier` 是物流名稱（例如「7-ELEVEN 交貨便」），`tracking_no` 是寄件代碼 | 19、20 |
+| 8 | **新通知 `cvs_arrived`**（`path=orders`）：「🏪 包裹到門市了 … 請盡快取貨（取貨不用再付款）」。寄出時沿用原本的 `shipped` 通知；客人取件後訂單自動變「已送達」（不推通知） | 34 |
+| 9 | 貨態（23）定案，見上面第 23 項 | 23 |
+
+前台要做：見交接檔「給前端 2 的欄位與流程清單」。
 
 ## 4.1 v2.5 第 3 輪（2026-12-21，訂單「已購買」階段；028）
 
@@ -683,6 +708,6 @@ BASE=https://<部署網址>/api/v1 node scripts/buyer-contract.test.js
 |---|---|---|
 | 1 | ~~拍照辨識完成通知方式~~ **已定案：輪詢**，前端已實作 | 6 |
 | 2 | 台灣端運費改由 settings 讀取 | 18 |
-| 3 | 物流貨態來源（物流商 API 或人工） | 23 |
+| 3 | ~~物流貨態來源~~ **已定案：綠界物流狀態回傳＋每天補查**（v2.6，見 §4.0） | 19、20、23 |
 | 4 | ~~綠界付款回調端點~~ 已完成：`POST /api/v1/ecpay/return`（v1.4）。付款後前台返回頁（`ClientBackURL`）仍待定 | 26 |
 | 5 | ~~LINE Login channel ID~~ 已取得：`2011699944`（LIFF ID `2011699944-c5n725TF` 的前段） | 全部 |

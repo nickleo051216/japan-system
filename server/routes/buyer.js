@@ -16,6 +16,7 @@
  *    程式端不做「讀→算→寫」，否則兩個人同時喊最後一個就會超賣。
  */
 const db = require('../lib/db');
+const logistics = require('../lib/logistics');
 const statementDays = require('../lib/statement-days');
 const price = require('../lib/price');
 const shipfee = require('../lib/shipfee');
@@ -126,6 +127,8 @@ const memberShape = (m) => ({
   cvs_addr: m.cvs_addr, home_addr: m.home_addr, carrier: m.carrier,
   // 2026-12-04（024）：收件人姓名。沒填是 null，寄送時用 display_name。
   recipient_name: m.recipient_name || null,
+  // 2026-12-21（第 4 輪物流，029）：預設門市是不是用綠界電子地圖選的（建寄件單只收地圖選的門市）
+  cvs_subtype: m.cvs_subtype || null, cvs_from_map: !!m.cvs_map_at,
   shout_drops: m.shout_drops, bound_at: m.bound_at, created_at: m.created_at,
 });
 
@@ -152,6 +155,8 @@ async function orderShape(row) {
     db.all(`SELECT shipment_id, carrier, tracking_no, shipped_at, eta
               FROM shipments WHERE order_id = ? ORDER BY shipped_at`, row.order_id),
   ]);
+  // 2026-12-21（第 4 輪物流）：有綠界寄件單的話帶物流資訊；shipments[].status 跟著物流狀態走
+  const lg = row.logistics_id ? await logisticsInfo(row.logistics_id) : null;
   return {
     order_id: row.order_id, batch: row.batch, status: row.status,
     payment_status: row.payment_status, paid: !!row.paid,
@@ -171,9 +176,46 @@ async function orderShape(row) {
     shipments: shipments.map((s) => ({
       shipment_id: s.shipment_id, carrier: s.carrier, tracking_no: s.tracking_no,
       shipped_at: s.shipped_at, eta: s.eta,
-      // 2026-12-21（前台 #33）：物流狀態 shipped｜arrived_store｜picked_up｜returned。還沒串綠界物流，先一律 shipped。
-      status: 'shipped',
+      // 2026-12-21（前台 #33）：物流狀態 shipped｜arrived_store｜picked_up｜returned。
+      // 第 4 輪：有綠界寄件單就照物流狀態（還沒寄出的 created 不會有出貨紀錄，所以這裡最少是 shipped）；沒有就一律 shipped。
+      status: lg && lg.status !== 'created' ? lg.status : 'shipped',
+      // 第 4 輪（前台 #34）：走綠界的單多這幾欄（沒走綠界的都是 null）
+      store_name: lg ? lg.store_name : null,
+      pickup_deadline: lg ? lg.pickup_deadline : null,
+      arrived_at: lg ? lg.arrived_at : null,
+      picked_up_at: lg ? lg.picked_up_at : null,
+      tracking_url: lg ? lg.track_url : null,
     })),
+    logistics: lg,
+  };
+}
+
+/**
+ * 買家看得到的物流資訊（BUYER_API_CONTRACT §4.2d）。建立失敗、建立中的不給（店家會重建）。
+ */
+async function logisticsInfo(logisticsId) {
+  const s = await db.one('SELECT * FROM logistics_shipments WHERE logistics_id = ?', logisticsId).catch(() => null);
+  if (!s || !logistics.BUYER_STATUS[s.status]) return null;
+  const b = logistics.BRANDS[s.subtype] || {};
+  return {
+    logistics_id: s.logistics_id,
+    provider: 'ecpay',
+    brand: b.brand || null,
+    service: b.label || null,
+    store_id: s.receiver_store_id || null,
+    store_name: s.receiver_store_name || null,
+    store_addr: s.receiver_addr || null,
+    status: logistics.BUYER_STATUS[s.status],
+    status_text: logistics.STATUS_ZH[s.status],
+    carrier_msg: s.rtn_msg || null,
+    status_at: s.status_at || s.created_at,
+    tracking_no: [s.cvs_payment_no, b.needsValidation ? s.cvs_validation_no : null].filter(Boolean).join('') || null,
+    allpay_logistics_id: s.allpay_logistics_id || null,
+    arrived_at: s.arrived_at || null,
+    picked_up_at: s.picked_up_at || null,
+    // 取貨期限：綠界有給才有（Nick：不自己算天數）；null 時前台顯示「已到門市，請盡快取貨」
+    pickup_deadline: s.pickup_deadline ? String(s.pickup_deadline instanceof Date ? s.pickup_deadline.toISOString().slice(0, 10) : s.pickup_deadline).slice(0, 10) : null,
+    track_url: b.track || null,
   };
 }
 
@@ -223,6 +265,10 @@ bpost('/api/v1/me/update', async ({ me, body }) => {
     throw err('BAD_RECIPIENT', '收件人姓名最多 30 個字');
   }
   if (typeof body.recipient_name === 'string') body.recipient_name = body.recipient_name.trim();
+  // 2026-12-21（第 4 輪物流）：物流開著時，收件人姓名要符合綠界規則（超商取貨要對證件）。物流沒開照舊只限 30 字
+  if (body.recipient_name && (await logistics.active()) && !logistics.nameOk(body.recipient_name)) {
+    throw Object.assign(err('BAD_RECIPIENT_NAME', `收件人姓名要${logistics.NAME_RULE}`), { details: { rule: logistics.NAME_RULE } });
+  }
   // 2026-12-21（QA Y5）：文字欄位長度上限（200KB 的地址會拖垮資料庫）
   const LIMITS = { nickname: 30, cvs_brand: 20, cvs_store_id: 30, cvs_store_name: 60, cvs_addr: 200, home_addr: 200, phone: 20 };
   for (const [k, max] of Object.entries(LIMITS)) {
@@ -231,8 +277,12 @@ bpost('/api/v1/me/update', async ({ me, body }) => {
   // 024 還沒跑：沒有 recipient_name 欄，先略過這一欄，其他照存（回應裡會是 null）。
   const has024 = await schema.hasColumn('members', 'recipient_name');
   const fields = ME_FIELDS.filter((f) => body[f] !== undefined && (f !== 'recipient_name' || has024));
+  // 2026-12-21（第 4 輪物流）：手動改了超商品牌或店號 → 不再算「地圖選的門市」（手打的店號不拿去建寄件單）
+  const same = (k) => String(body[k] ?? '').trim() === String(me[k] ?? '').trim();
+  const mapCleared = fields.some((f) => ['cvs_brand', 'cvs_store_id'].includes(f) && !same(f))
+    && me.cvs_map_at && (await schema.hasColumn('members', 'cvs_map_at'));
   if (fields.length) {
-    const sets = fields.map((f) => `${f} = ?`).join(', ');   // 欄名來自上面的白名單，非使用者輸入
+    const sets = fields.map((f) => `${f} = ?`).join(', ') + (mapCleared ? ', cvs_subtype = NULL, cvs_map_at = NULL' : '');   // 欄名來自上面的白名單，非使用者輸入
     try {
       await db.run(`UPDATE members SET ${sets} WHERE line_user_id = ?`,
         ...fields.map((f) => (body[f] === '' ? null : body[f])), me.line_user_id);
@@ -306,6 +356,7 @@ bget('/api/v1/home/summary', async ({ me }) => {
     inboxUnread = Number((await db.one(
       'SELECT count(*) AS n FROM notification_outbox WHERE line_user_id = ? AND read_at IS NULL AND kind <> \'owner_alert\'', me.line_user_id)).n);
   } catch { /* 016 還沒跑 */ }
+  const lgOn = await logistics.active().catch(() => null);
   return ok({
     shop: {
       name: s.shop_name || '', bank_name: s.bank_name || '', bank_code: s.bank_code || '',
@@ -332,6 +383,9 @@ bget('/api/v1/home/summary', async ({ me }) => {
       show_trip_card: s.show_trip_card === 'show' ? true : s.show_trip_card === 'hide' ? false : null,
       // 2026-12-21（第 3 輪 C）：照片／喊單上有價格就自動報價（店主可以在後台關掉）。預設開。
       auto_quote: s.auto_quote !== 'off',
+      // 2026-12-21（第 4 輪物流）：綠界物流有沒有開（開了 → 超商用地圖選門市）。可選哪些超商看 GET /logistics/config
+      logistics_enabled: !!lgOn,
+      logistics_brands: lgOn ? lgOn.brands.map((x) => logistics.BRANDS[x].brand) : [],
     },
     batch: batch ? {
       batch: batch.batch, name: batch.name, region: batch.region, close_at: batch.close_at,

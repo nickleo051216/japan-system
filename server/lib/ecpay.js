@@ -191,4 +191,6 @@ module.exports = {
   ecpayUrlEncode, checkMac, verifyMac, taipeiStamp, newTradeNo, last4,
   currentEnv, credentials, credentialRow, saveCredentials, publicShape,
   queryTrade, verifyCredentials, parseEncoded,
+  // 2026-12-21（第 4 輪物流）：物流金鑰也存 Vault，共用這兩支
+  readSecret, writeSecret, byKey,
 };

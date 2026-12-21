@@ -57,6 +57,10 @@ function startStorageMock() {
 }
 let STORAGE_MOCK_URL = '';
 
+// 第 4 輪物流：假綠界的狀態檔（補查要回的代碼）和建單紀錄
+const LG_STATE_FILE = path.join(require('node:os').tmpdir(), `smoke-lg-state-${process.pid}.json`);
+const LG_LOG_FILE = path.join(require('node:os').tmpdir(), `smoke-lg-log-${process.pid}.jsonl`);
+
 /** PGlite serves one connection at a time, hence DB_POOL_MAX=1. */
 const envFor = (databaseUrl) => ({
   ...process.env,
@@ -70,7 +74,11 @@ const envFor = (databaseUrl) => ({
   // 後台 LINE 登入。LINE 的驗證端點由 scripts/line-verify-mock.cjs 換成假資料。
   ADMIN_LIFF_ID: '2011699944-smokeAdm',
   // 綠界的查詢 API（後台驗證金鑰用）由 scripts/ecpay-mock.cjs 換成假資料。
-  NODE_OPTIONS: `--require ${path.join(ROOT, 'scripts', 'line-verify-mock.cjs')} --require ${path.join(ROOT, 'scripts', 'ecpay-mock.cjs')}`,
+  // 綠界物流（建寄件單、補查）由 scripts/ecpay-logistics-mock.cjs 換成假資料（第 4 輪）。
+  NODE_OPTIONS: `--require ${path.join(ROOT, 'scripts', 'line-verify-mock.cjs')} --require ${path.join(ROOT, 'scripts', 'ecpay-mock.cjs')} --require ${path.join(ROOT, 'scripts', 'ecpay-logistics-mock.cjs')}`,
+  LOGISTICS_REPLY_BASE: 'https://smoke.example',
+  LOGISTICS_MOCK_STATE: LG_STATE_FILE,
+  LOGISTICS_MOCK_LOG: LG_LOG_FILE,
   SUPABASE_URL: STORAGE_MOCK_URL,
   SUPABASE_SERVICE_KEY: 'smoke-supabase-secret',
   // 綠界的金鑰改存資料庫（Vault），由測試在後台「金流設定」填。這裡只給回調網址。
@@ -3856,6 +3864,280 @@ const login = async (id) =>
     }
 
     // 「還沒開團」只會發生在全新的資料庫（示範資料一定有團），所以另開一個空的資料庫測。
+    {
+    section('2026-12-21 第 4 輪：綠界物流（電子地圖選門市、批次建寄件單、列印、狀態回傳、補查）');
+    const sqlq = async (q, args = []) => {
+      const { Client } = require('pg');
+      const c = new Client({ connectionString: databaseUrl }); await c.connect();
+      try { return (await c.query(q, args)).rows; } finally { await c.end(); }
+    };
+    const lgLib = require(path.join(ROOT, 'server', 'lib', 'logistics.js'));
+    const LGK = { merchant: '2000933', key: 'smokeLgStageKey01', iv: 'smokeLgStageIv001' };
+    const W = (m, u, o) => api(m, u, { token: buyer, ...o });      // Wendy（U_buyer1）
+    const Y = (m, u, o) => api(m, u, { token: buyer2, ...o });     // 小圓（U_buyer2）
+    const LS = (body) => api('POST', '/api/v1/settings/logistics', { token: owner, body });
+    try { require('node:fs').unlinkSync(LG_LOG_FILE); } catch { /* 第一次 */ }
+    const sentCreates = () => { try { return require('node:fs').readFileSync(LG_LOG_FILE, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse); } catch { return []; } };
+    const setMockState = (obj) => require('node:fs').writeFileSync(LG_STATE_FILE, JSON.stringify(obj));
+
+    // ---- 物流關著：一切照舊 ----
+    const cfg0 = (await W('GET', '/api/v1/logistics/config')).json.data;
+    check('物流沒開 → 買家 config enabled=false、沒有超商清單', cfg0.enabled === false && cfg0.brands.length === 0, cfg0);
+    const off = (await W('POST', '/api/v1/logistics/map-init', { body: { brand: '7-11' } })).json;
+    check('物流沒開 → 開地圖 409 LOGISTICS_OFF', off.error?.code === 'LOGISTICS_OFF', off.error);
+    const st0 = (await api('GET', '/api/v1/settings/logistics', { token: owner })).json.data;
+    check('物流設定頁：029 已跑、四家超商、沒有取貨期限設定（照綠界）、有回傳網址', st0.ready === true && st0.all_brands.length === 4
+      && st0.pickup_days === undefined && st0.reply_urls?.status === 'https://smoke.example/api/v1/logistics/status-reply', st0);
+    check('物流設定只有店主能看', (await api('GET', '/api/v1/settings/logistics', { token: helper })).status === 403);
+
+    // ---- 金鑰 ----
+    const badKey = (await api('POST', '/api/v1/settings/logistics/credentials', { token: owner,
+      body: { env: 'stage', merchant_id: LGK.merchant, hash_key: 'wrongKeyWrong0001', hash_iv: LGK.iv } })).json;
+    check('物流金鑰錯 → 422 LOGISTICS_VERIFY_FAILED、不存', badKey.error?.code === 'LOGISTICS_VERIFY_FAILED'
+      && !(await sqlq('SELECT 1 FROM logistics_credentials')).length, badKey.error);
+    const goodKey = await api('POST', '/api/v1/settings/logistics/credentials', { token: owner,
+      body: { env: 'stage', merchant_id: LGK.merchant, hash_key: LGK.key, hash_iv: LGK.iv } });
+    check('物流金鑰對 → 存進 Vault，畫面只看到末四碼', goodKey.status === 200 && goodKey.json.data.credentials.stage.source === 'logistics'
+      && goodKey.json.data.credentials.stage.key_last4 === LGK.key.slice(-4) && !JSON.stringify(goodKey.json).includes(LGK.key), goodKey.json);
+    check('Vault 裡有物流的兩把金鑰', (await sqlq("SELECT count(*)::int AS n FROM vault.secrets WHERE name LIKE 'ecpay_logistics_stage_%'"))[0].n === 2);
+
+    // ---- 開關、寄件人、品牌 ----
+    const noSender = (await LS({ enabled: true })).json;
+    check('沒填寄件人就開 → 409 SENDER_NOT_SET', noSender.error?.code === 'SENDER_NOT_SET', noSender.error);
+    check('寄件人姓名不符合綠界規則 → BAD_SENDER_NAME', (await LS({ sender_name: 'Zhou1' })).json.error?.code === 'BAD_SENDER_NAME');
+    check('寄件人手機格式錯 → BAD_SENDER_PHONE', (await LS({ sender_cellphone: '12345' })).json.error?.code === 'BAD_SENDER_PHONE');
+    check('一家超商都不開 → BAD_BRANDS', (await LS({ brands: [] })).json.error?.code === 'BAD_BRANDS');
+    const on = (await LS({ sender_name: '周小姐', sender_cellphone: '0912-345-678', brands: ['UNIMARTC2C', '全家'], enabled: true })).json.data;
+    check('填好寄件人、只開 7-11 和全家 → 物流開啟', on.enabled === true && on.sender_cellphone === '0912345678'
+      && JSON.stringify(on.brands) === JSON.stringify(['UNIMARTC2C', 'FAMIC2C']), on);
+    const cfg1 = (await W('GET', '/api/v1/logistics/config')).json.data;
+    const hs = (await W('GET', '/api/v1/home/summary')).json.data.shop;
+    check('首頁 shop.logistics_enabled = true、logistics_brands（前台 #34）', hs.logistics_enabled === true && hs.logistics_brands.join() === '7-11,全家', hs);
+    check('買家 config：enabled、兩家超商、收件人姓名規則', cfg1.enabled && cfg1.brands.map((b) => b.brand).join() === '7-11,全家' && /中文 2～5/.test(cfg1.receiver_name_rule), cfg1);
+
+    // ---- 電子地圖 ----
+    check('沒開放的萊爾富 → 409 BRAND_OFF', (await W('POST', '/api/v1/logistics/map-init', { body: { brand: '萊爾富' } })).json.error?.code === 'BRAND_OFF');
+    check('回跳頁不在白名單 → BAD_RETURN_TO', (await W('POST', '/api/v1/logistics/map-init', { body: { brand: '7-11', return_to: 'https://evil.example' } })).json.error?.code === 'BAD_RETURN_TO');
+    const mi = (await W('POST', '/api/v1/logistics/map-init', { body: { brand: '7-11', return_to: 'checkout' } })).json.data;
+    check('開地圖 → 回綠界電子地圖表單（MerchantTradeNo 20 碼、ExtraData ≤ 20 字、回傳網址是後端）',
+      mi.action === 'https://logistics-stage.ecpay.com.tw/Express/map' && mi.fields.MerchantTradeNo.length === 20
+      && mi.fields.ExtraData.length <= 20 && mi.fields.LogisticsSubType === 'UNIMARTC2C' && mi.fields.IsCollection === 'N'
+      && mi.fields.MerchantID === LGK.merchant && mi.fields.ServerReplyURL === 'https://smoke.example/api/v1/logistics/map-reply', mi);
+    const mapReply = async (fields) => {
+      const r = await fetch(BASE + '/api/v1/logistics/map-reply', { method: 'POST', redirect: 'manual',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(fields).toString() });
+      return { status: r.status, location: r.headers.get('location') || '' };
+    };
+    const store = { MerchantID: LGK.merchant, MerchantTradeNo: mi.fields.MerchantTradeNo, LogisticsSubType: 'UNIMARTC2C',
+      CVSStoreID: '131386', CVSStoreName: '板橋文化門市', CVSAddress: '新北市板橋區文化路一段1號', CVSTelephone: '', CVSOutSide: '0' };
+    const tamper = await mapReply({ ...store, ExtraData: 'x'.repeat(mi.fields.ExtraData.length) });
+    const w0 = (await W('GET', '/api/v1/me/profile')).json.data;
+    check('ExtraData 被改過 → 302 回前台 cvs=fail、會員門市沒變', tamper.status === 302 && /cvs=fail/.test(tamper.location)
+      && /reason=bad_signature/.test(tamper.location) && w0.cvs_store_id !== '131386', tamper);
+    const wrongMerchant = await mapReply({ ...store, MerchantID: '1111111', ExtraData: mi.fields.ExtraData });
+    check('特店編號不是自己的 → cvs=fail', /reason=merchant_mismatch/.test(wrongMerchant.location), wrongMerchant);
+    const good = await mapReply({ ...store, ExtraData: mi.fields.ExtraData });
+    check('選好門市 → 302 回 LIFF 結帳頁 cvs=ok', good.status === 302 && good.location.startsWith('https://liff.line.me/')
+      && /path=checkout/.test(good.location) && /cvs=ok/.test(good.location), good);
+    const w1 = (await W('GET', '/api/v1/me/profile')).json.data;
+    check('會員預設門市換成地圖選的（品牌 7-11、子類型、cvs_from_map）', w1.cvs_brand === '7-11' && w1.cvs_store_id === '131386'
+      && w1.cvs_store_name === '板橋文化門市' && w1.cvs_subtype === 'UNIMARTC2C' && w1.cvs_from_map === true, w1);
+    const replay = await mapReply({ ...store, CVSStoreID: '999998', ExtraData: mi.fields.ExtraData });
+    check('同一個地圖工作階段再送一次 → already_used、門市不變', /reason=already_used/.test(replay.location)
+      && (await W('GET', '/api/v1/me/profile')).json.data.cvs_store_id === '131386', replay);
+    const mi2 = (await W('POST', '/api/v1/logistics/map-init', { body: { brand: '全家', return_to: 'ship' } })).json.data;
+    await sqlq("UPDATE logistics_map_sessions SET expires_at = now() - interval '1 minute' WHERE session_id = $1", [mi2.fields.MerchantTradeNo]);
+    const expired = await mapReply({ ...store, MerchantTradeNo: mi2.fields.MerchantTradeNo, LogisticsSubType: 'FAMIC2C', ExtraData: mi2.fields.ExtraData });
+    check('地圖工作階段過期 → expired，回跳到出貨申請頁', /reason=expired/.test(expired.location) && /path=ship/.test(expired.location), expired);
+    const unknown = await mapReply({ ...store, MerchantTradeNo: 'MPNOSUCHSESSION00001', ExtraData: 'abc' });
+    check('不認得的工作階段 → cvs=fail（不會寫任何會員）', /reason=unknown_session/.test(unknown.location), unknown);
+    check('失敗時帶給客人看的 cvs_msg', new URL(expired.location).searchParams.get('cvs_msg') === '選門市的時間太久了，請再選一次', expired.location);
+    // 前台 #34 的寫法：POST /logistics/cvs-map { brand, return_url }
+    const evil = (await W('POST', '/api/v1/logistics/cvs-map', { body: { brand: '7-11', return_url: 'https://evil.example/liff' } })).json;
+    check('return_url 不是買家 LIFF 網址 → 400 BAD_RETURN_URL', evil.error?.code === 'BAD_RETURN_URL', evil.error);
+    const ru = 'https://liff.line.me/2011699944-c5n725TF?path=checkout&step=2';
+    const cm = (await W('POST', '/api/v1/logistics/cvs-map', { body: { brand: '全家', return_url: ru } })).json.data;
+    const viaUrl = await mapReply({ ...store, MerchantTradeNo: cm.fields.MerchantTradeNo, LogisticsSubType: 'FAMIC2C', CVSStoreID: '006598', CVSStoreName: '全家板橋店', ExtraData: cm.fields.ExtraData });
+    const back1 = new URL(viaUrl.location);
+    check('cvs-map 帶 return_url → 選完回到原本的網址（保留 path、step），加 cvs=ok', back1.origin + back1.pathname === 'https://liff.line.me/2011699944-c5n725TF'
+      && back1.searchParams.get('step') === '2' && back1.searchParams.get('cvs') === 'ok'
+      && (await W('GET', '/api/v1/me/profile')).json.data.cvs_brand === '全家', viaUrl);
+
+    // 手動改門市 → 不再算地圖選的
+    await W('POST', '/api/v1/me/update', { body: { cvs_store_id: '000001' } });
+    check('手動改了店號 → cvs_from_map 變 false', (await W('GET', '/api/v1/me/profile')).json.data.cvs_from_map === false);
+    const mi3 = (await W('POST', '/api/v1/logistics/map-init', { body: { brand: '7-11' } })).json.data;
+    await mapReply({ ...store, MerchantTradeNo: mi3.fields.MerchantTradeNo, ExtraData: mi3.fields.ExtraData });
+    check('重新用地圖選 → 又是地圖門市', (await W('GET', '/api/v1/me/profile')).json.data.cvs_from_map === true);
+
+    // ---- 結帳 ----
+    const cartOf = async (who, name) => {
+      const cid = (await who('POST', '/api/v1/cart/add-text', { body: { name, qty: 1 } })).json.data.cart_id;
+      await sqlq("UPDATE cart_items SET price_twd = 500, jpy_taxed = 2300 WHERE cart_id = $1", [cid]);
+      await who('POST', '/api/v1/cart/confirm', { body: { cart_ids: [cid] } });
+      return cid;
+    };
+    await Y('POST', '/api/v1/me/update', { body: { cvs_brand: '全家', cvs_store_name: '手打門市', phone: '0933444555' } });
+    const yc = await cartOf(Y, '物流 小圓的襪子');
+    const yNoMap = (await Y('POST', '/api/v1/orders/checkout', { body: { cart_ids: [yc], pickup: { type: 'cvs' }, invoice: { type: 'donate' } } })).json;
+    check('物流開著、門市不是地圖選的 → PICKUP_INCOMPLETE（map_required）', yNoMap.error?.code === 'PICKUP_INCOMPLETE'
+      && yNoMap.error.details?.map_required === true && yNoMap.error.details.missing[0] === 'store', yNoMap.error);
+    const wc = await cartOf(W, '物流 Wendy 的毛巾');
+    const badRn = (await W('POST', '/api/v1/me/update', { body: { recipient_name: 'Wendy L.' } })).json;
+    check('物流開著：會員資料的收件人不符合綠界規則 → BAD_RECIPIENT_NAME', badRn.error?.code === 'BAD_RECIPIENT_NAME' && /中文 2～5/.test(badRn.error.details?.rule || ''), badRn.error);
+    await W('POST', '/api/v1/me/update', { body: { phone: '0922333444' } });
+    await sqlq("UPDATE members SET recipient_name = 'Wendy L.' WHERE line_user_id = 'U_buyer1'");
+    const badName = (await W('POST', '/api/v1/orders/checkout', { body: { cart_ids: [wc], pickup: { type: 'cvs' }, invoice: { type: 'donate' } } })).json;
+    check('收件人姓名不符合綠界規則（Wendy L.）→ 400 BAD_RECIPIENT_NAME、附規則', badName.error?.code === 'BAD_RECIPIENT_NAME'
+      && /中文 2～5/.test(badName.error.details?.rule || ''), badName.error);
+    const wOrder = (await W('POST', '/api/v1/orders/checkout', { body: { cart_ids: [wc], pickup: { type: 'cvs' }, invoice: { type: 'donate' }, recipient_name: '王小明' } })).json.data;
+    const snap = (await sqlq('SELECT logistics_dest FROM orders WHERE order_id = $1', [wOrder?.order_id]))[0]?.logistics_dest;
+    check('收件人改成王小明 → 結帳成功，門市快照存進訂單', !!wOrder?.order_id && snap?.subtype === 'UNIMARTC2C' && snap.store_id === '131386', { wOrder, snap });
+
+    // ---- 建立寄件單 ----
+    const toArrived = async (id) => {
+      const o = (await sqlq('SELECT status FROM orders WHERE order_id = $1', [id]))[0];
+      if (o.status === '待確認') await api('POST', '/api/v1/orders/quote', { token: owner, body: { order_id: id, items: [] } });
+      await api('POST', '/api/v1/orders/transition', { token: owner, body: { order_id: id, to: '已到貨' } });
+    };
+    const payOrder = (id) => sqlq("UPDATE orders SET payment_status = '已核對', paid_at = now() WHERE order_id = $1", [id]);
+    const LC = (ids, idem) => api('POST', '/api/v1/logistics/create', { token: owner, body: { order_ids: ids }, idem });
+    const early = (await LC([wOrder.order_id])).json.data.results[0];
+    check('還沒到貨的單 → NOT_ARRIVED（不打綠界）', early.ok === false && early.code === 'NOT_ARRIVED' && sentCreates().length === 0, early);
+    await toArrived(wOrder.order_id);
+    const unpaid = (await LC([wOrder.order_id])).json.data.results[0];
+    check('沒付款 → UNPAID', unpaid.code === 'UNPAID', unpaid);
+    await payOrder(wOrder.order_id);
+    check('客人（買家）不能建寄件單', (await api('POST', '/api/v1/logistics/create', { token: buyer, body: { order_ids: [wOrder.order_id] } })).status === 403);
+    const made = (await LC([wOrder.order_id], 'lg-create-1')).json.data;
+    const r0 = made.results[0];
+    check('建寄件單成功 → 綠界物流單號、寄件代碼＋驗證碼（7-11）', made.created === 1 && r0.ok && /^\d+$/.test(r0.allpay_logistics_id)
+      && /^C\d{9}$/.test(r0.cvs_payment_no) && /^\d{4}$/.test(r0.cvs_validation_no) && r0.brand === '7-11', made);
+    const sent = sentCreates().at(-1) || {};
+    check('送給綠界的參數：C2C、取貨不付款、收件人王小明、門市、寄件人、回傳網址', sent.LogisticsType === 'CVS' && sent.LogisticsSubType === 'UNIMARTC2C'
+      && sent.IsCollection === 'N' && sent.ReceiverName === '王小明' && sent.ReceiverCellPhone === '0922333444' && sent.ReceiverStoreID === '131386'
+      && sent.SenderName === '周小姐' && sent.SenderCellPhone === '0912345678' && sent.GoodsAmount === String(Math.round(wOrder.total_twd))
+      && sent.ServerReplyURL === 'https://smoke.example/api/v1/logistics/status-reply' && sent.MerchantTradeNo === r0.logistics_id, sent);
+    check('訂單還是「已到貨」（店家拿去超商寄了才變已出貨）', (await sqlq('SELECT status, logistics_id FROM orders WHERE order_id = $1', [wOrder.order_id]))[0].status === '已到貨');
+    const again = (await LC([wOrder.order_id])).json.data.results[0];
+    check('同一張單再建一次 → ALREADY_CREATED（不會打第二次綠界）', again.code === 'ALREADY_CREATED' && sentCreates().length === 1, again);
+    const replayed = (await LC([wOrder.order_id], 'lg-create-1')).json.data;
+    check('同一個 Idempotency-Key 重送 → 回第一次的結果', replayed.results[0].allpay_logistics_id === r0.allpay_logistics_id && sentCreates().length === 1);
+
+    // 第二、三張：並發、門市關轉（綠界拒絕）、收件人不符
+    const mk = async (name, opts = {}) => {
+      const cid = await cartOf(W, name);
+      const o = (await W('POST', '/api/v1/orders/checkout', { body: { cart_ids: [cid], pickup: { type: 'cvs' }, invoice: { type: 'donate' }, recipient_name: '王小明' } })).json.data;
+      await toArrived(o.order_id); await payOrder(o.order_id);
+      if (opts.store) await sqlq(`UPDATE orders SET logistics_dest = jsonb_set(logistics_dest, '{store_id}', to_jsonb($2::text)) WHERE order_id = $1`, [o.order_id, opts.store]);
+      return o.order_id;
+    };
+    const o2 = await mk('物流 並發測試');
+    const [c1, c2] = await Promise.all([LC([o2]), LC([o2])]);
+    const oks = [c1, c2].map((r) => r.json.data.results[0]).filter((r) => r.ok);
+    check('同一張單同時按兩次建立 → 只成立一張寄件單', oks.length === 1
+      && (await sqlq("SELECT count(*)::int AS n FROM logistics_shipments WHERE $1 = ANY(order_ids) AND status <> 'failed'", [o2]))[0].n === 1, [c1.json.data, c2.json.data]);
+    const o3 = await mk('物流 門市關轉', { store: '999999' });
+    const rej = (await LC([o3])).json.data.results[0];
+    const o3row = (await sqlq('SELECT logistics_id FROM orders WHERE order_id = $1', [o3]))[0];
+    check('綠界拒絕（門市關轉）→ 回綠界原話、訂單沒有掛寄件單（可以重建）', rej.ok === false && rej.code === 'ECPAY_REJECTED'
+      && /門市已關轉/.test(rej.message) && o3row.logistics_id === null
+      && (await sqlq("SELECT status FROM logistics_shipments WHERE logistics_id = $1", [rej.logistics_id]))[0].status === 'failed', rej);
+    const o4 = await mk('物流 收件人不符');
+    await sqlq("UPDATE orders SET recipient_name = 'W' WHERE order_id = $1", [o4]);
+    const nm = (await LC([o4, 'HB-NOPE'])).json.data;
+    check('一批裡面：收件人不符 → BAD_RECIPIENT_NAME；查無訂單 → ORDER_NOT_FOUND；各自回報', nm.failed === 2
+      && nm.results.find((r) => r.order_ids[0] === o4).code === 'BAD_RECIPIENT_NAME' && nm.results.some((r) => r.code === 'ORDER_NOT_FOUND'), nm);
+    await sqlq("UPDATE orders SET recipient_name = '王小明' WHERE order_id = $1", [o4]);
+    const r4 = (await LC([o4])).json.data.results[0];
+    check('改好收件人再建 → 成功', r4.ok === true, r4);
+    const homeId = (await sqlq("SELECT order_id FROM orders WHERE pickup = '宅配到府' AND status = '已到貨' LIMIT 1"))[0]?.order_id;
+    if (homeId) check('宅配的單 → NOT_CVS', (await LC([homeId])).json.data.results[0].code === 'NOT_CVS');
+
+    // ---- 列印、清單 ----
+    const pr = (await api('POST', '/api/v1/logistics/print', { token: owner, body: { order_ids: [wOrder.order_id, o4] } })).json.data;
+    const f0 = pr.forms[0];
+    check('列印：7-11 兩筆合成一張綠界列印頁表單（含驗證碼、檢查碼對）', pr.count === 2 && pr.forms.length === 1
+      && f0.action === 'https://logistics-stage.ecpay.com.tw/Express/PrintUniMartC2COrderInfo' && f0.fields.AllPayLogisticsID.split(',').length === 2
+      && f0.fields.CVSValidationNo.split(',').length === 2 && lgLib.verifyMac(f0.fields, LGK.key, LGK.iv), pr);
+    const ls = (await api('GET', '/api/v1/logistics/shipments', { token: packer })).json.data;
+    const row0 = ls.shipments.find((x) => x.logistics_id === r0.logistics_id);
+    check('寄件代碼清單：訂單、超商、寄件代碼、物流單號；理貨也看得到', row0 && row0.order_ids[0] === wOrder.order_id && row0.brand === '7-11'
+      && row0.send_code === `${r0.cvs_payment_no} ${r0.cvs_validation_no}` && row0.allpay_logistics_id === r0.allpay_logistics_id
+      && row0.status === 'created' && ls.counts.created >= 3 && ls.counts.failed >= 1, { row0, counts: ls.counts });
+
+    // ---- 物流狀態回傳 ----
+    const statusReply = async (fields, keys = LGK) => {
+      const p = { MerchantID: LGK.merchant, UpdateStatusDate: '2026/12/22 14:00:00', LogisticsType: 'CVS', LogisticsSubType: 'UNIMARTC2C', GoodsAmount: '500', ...fields };
+      p.CheckMacValue = lgLib.checkMac(p, keys.key, keys.iv);
+      const r = await fetch(BASE + '/api/v1/logistics/status-reply', { method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(p).toString() });
+      return r.text();
+    };
+    const ev = (id) => sqlq('SELECT rtn_code, category, source FROM logistics_events WHERE logistics_id = $1 ORDER BY created_at', [id]);
+    const shippedOutbox = (id) => sqlq("SELECT count(*)::int AS n FROM notification_outbox WHERE kind = 'shipped' AND order_id = $1", [id]);
+    const badMac = await statusReply({ AllPayLogisticsID: r0.allpay_logistics_id, MerchantTradeNo: r0.logistics_id, RtnCode: '2068', RtnMsg: '交貨便收件' },
+      { key: 'wrongKeyWrong0001', iv: LGK.iv });
+    check('回傳的檢查碼不對 → 0|CheckMacValue Error、不記事件', badMac === '0|CheckMacValue Error' && (await ev(r0.logistics_id)).length === 0, badMac);
+    const sh = await statusReply({ AllPayLogisticsID: r0.allpay_logistics_id, MerchantTradeNo: r0.logistics_id, RtnCode: '2068', RtnMsg: '交貨便收件(A門市收到件寄件商品)' });
+    const wAfter = (await sqlq('SELECT status FROM orders WHERE order_id = $1', [wOrder.order_id]))[0];
+    const shp = (await sqlq('SELECT carrier, tracking_no FROM shipments WHERE order_id = $1', [wOrder.order_id]))[0];
+    check('寄件成功（2068）→ 回 1|OK、訂單變已出貨、出貨通知排好、出貨紀錄寫物流商和寄件代碼', sh === '1|OK' && wAfter.status === '已出貨'
+      && (await shippedOutbox(wOrder.order_id))[0].n === 1 && shp?.carrier === '7-ELEVEN 交貨便' && shp.tracking_no === `${r0.cvs_payment_no}${r0.cvs_validation_no}`, { sh, wAfter, shp });
+    const dup = await statusReply({ AllPayLogisticsID: r0.allpay_logistics_id, MerchantTradeNo: r0.logistics_id, RtnCode: '2068', RtnMsg: '交貨便收件(A門市收到件寄件商品)' });
+    check('同一筆回傳重送 → 1|OK、事件只記一次、出貨通知只有一則', dup === '1|OK' && (await ev(r0.logistics_id)).length === 1
+      && (await shippedOutbox(wOrder.order_id))[0].n === 1);
+    const arr = await statusReply({ AllPayLogisticsID: r0.allpay_logistics_id, MerchantTradeNo: r0.logistics_id, RtnCode: '2073', RtnMsg: '商品配達買家取貨門市', UpdateStatusDate: '2026/12/23 09:30:00' });
+    const cvsMsg = (await sqlq("SELECT payload FROM notification_outbox WHERE kind = 'cvs_arrived' AND line_user_id = 'U_buyer1'"));
+    check('到門市（2073）→ 通知客人「請盡快取貨」（取貨期限照綠界，不自己算天數）', arr === '1|OK' && cvsMsg.length === 1
+      && /請盡快取貨/.test(cvsMsg[0].payload.text) && cvsMsg[0].payload.pickup_deadline === null, cvsMsg.map((x) => x.payload));
+    const bo = (await W('GET', `/api/v1/orders/detail?order_id=${wOrder.order_id}`)).json.data;
+    check('買家訂單：logistics（到門市、寄件代碼、門市、查件網址；綠界沒給期限 → null）、shipments[] 帶 store_name／arrived_at（前台 #34）',
+      bo.logistics?.status === 'arrived_store' && bo.logistics.pickup_deadline === null && !!bo.logistics.arrived_at && bo.logistics.brand === '7-11'
+      && bo.shipments[0]?.store_name === '板橋文化門市' && !!bo.shipments[0].arrived_at && bo.shipments[0].pickup_deadline === null && /7-11/.test(bo.shipments[0].tracking_url || '')
+      && bo.logistics.store_name === '板橋文化門市' && bo.logistics.tracking_no === `${r0.cvs_payment_no}${r0.cvs_validation_no}`
+      && /7-11\.com\.tw/.test(bo.logistics.track_url) && bo.shipments[0]?.status === 'arrived_store', bo.logistics);
+    const tk = (await W('GET', `/api/v1/shipments/track?order_id=${wOrder.order_id}`)).json.data;
+    check('貨態（/shipments/track）用綠界回傳的每一筆：寄件 → 到門市（附門市名）', tk[0]?.events.length === 2
+      && tk[0].events[0].stage === 'shipped' && tk[0].events[1].status === '商品配達買家取貨門市' && tk[0].events[1].place === '板橋文化門市', tk);
+    const back = await statusReply({ AllPayLogisticsID: r0.allpay_logistics_id, MerchantTradeNo: r0.logistics_id, RtnCode: '2068', RtnMsg: '交貨便收件', UpdateStatusDate: '2026/12/22 18:00:00' });
+    check('晚到的舊狀態（又一則寄件）→ 記事件但階段不倒退', back === '1|OK'
+      && (await sqlq('SELECT status FROM logistics_shipments WHERE logistics_id = $1', [r0.logistics_id]))[0].status === 'arrived');
+    await statusReply({ AllPayLogisticsID: r0.allpay_logistics_id, MerchantTradeNo: r0.logistics_id, RtnCode: '2067', RtnMsg: '消費者成功取件' });
+    check('取件（2067）→ 訂單自動已送達', (await sqlq('SELECT status FROM orders WHERE order_id = $1', [wOrder.order_id]))[0].status === '已送達');
+
+    // 沒收到寄件、直接到門市：一樣先出貨再通知
+    const r2 = oks[0];
+    await statusReply({ AllPayLogisticsID: r2.allpay_logistics_id, MerchantTradeNo: r2.logistics_id, RtnCode: '2073', RtnMsg: '商品配達買家取貨門市' });
+    check('漏掉寄件的回傳、直接到門市 → 訂單先補成已出貨（有出貨通知）', (await sqlq('SELECT status FROM orders WHERE order_id = $1', [o2]))[0].status === '已出貨'
+      && (await shippedOutbox(o2))[0].n === 1);
+    // 逾期未取 → 通知店主
+    await statusReply({ AllPayLogisticsID: r4.allpay_logistics_id, MerchantTradeNo: r4.logistics_id, RtnCode: '2068', RtnMsg: '交貨便收件' });
+    await statusReply({ AllPayLogisticsID: r4.allpay_logistics_id, MerchantTradeNo: r4.logistics_id, RtnCode: '2074', RtnMsg: '消費者七天未取件' });
+    const ownerLg = await sqlq("SELECT title FROM notifications WHERE audience = 'owner' AND kind = 'logistics' AND target = $1", [r4.logistics_id]);
+    const ownerPush = await sqlq("SELECT count(*)::int AS n FROM notification_outbox WHERE kind = 'owner_alert' AND payload->>'alert_kind' = 'logistics'");
+    check('逾期未取（2074）→ 後台通知＋推 LINE 給店主（一定推）', ownerLg.length === 1 && /沒有取貨／已退回/.test(ownerLg[0].title) && ownerPush[0].n >= 1, { ownerLg, ownerPush });
+    check('退回的單不會被「出貨滿 N 天自動結案」', (await sqlq('SELECT status FROM logistics_shipments WHERE logistics_id = $1', [r4.logistics_id]))[0].status === 'returned');
+    const unknownShip = await statusReply({ AllPayLogisticsID: '99999999', MerchantTradeNo: 'LGNOTOURS0000000001', RtnCode: '2068', RtnMsg: 'x' });
+    check('驗得過、但不是我們建的物流單 → 1|OK（綠界不會一直重送）', unknownShip === '1|OK');
+
+    // ---- 補查 ----
+    setMockState({ [r2.allpay_logistics_id]: '2067' });
+    const sy = (await api('POST', '/api/v1/logistics/sync', { token: owner, body: {} })).json.data;
+    check('補查：綠界說已取件（回傳漏掉）→ 訂單已送達', sy.checked >= 1 && sy.updated >= 1 && sy.errors.length === 0
+      && (await sqlq('SELECT status FROM orders WHERE order_id = $1', [o2]))[0].status === '已送達', sy);
+    const sy2 = (await api('POST', '/api/v1/logistics/sync', { token: owner, body: {} })).json.data;
+    check('再補查一次 → 不會重複套用', sy2.updated === 0, sy2);
+    const cronLg = await fetch(BASE + '/api/v1/cron/statements', { headers: { Authorization: 'Bearer smoke-cron-secret' } }).then((r) => r.json());
+    check('每天晚上的排程也會補查物流', cronLg.data && typeof cronLg.data.logistics_synced === 'number', cronLg);
+
+    // ---- 關掉物流 → 回到手動輸入門市 ----
+    await LS({ enabled: false });
+    const yOld = (await Y('POST', '/api/v1/orders/checkout', { body: { cart_ids: [yc], pickup: { type: 'cvs' }, invoice: { type: 'donate' } } })).json;
+    check('物流關掉 → 手動輸入的門市照樣可以結帳（舊行為不壞）', !!yOld.data?.order_id, yOld.error);
+    check('物流關掉 → 結帳不存門市快照', (await sqlq('SELECT logistics_dest FROM orders WHERE order_id = $1', [yOld.data?.order_id]))[0]?.logistics_dest === null);
+    }
+
     section('還沒開團：開喊單順便開團（全新資料庫）');
     const FRESH_PORT = PORT + 8;
     const fresh = await startHarness(55432 + 9);
