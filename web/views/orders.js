@@ -19,6 +19,10 @@ export async function render(root, ctx) {
   const deliverBtn = canDeliver ? h('button', { class: 'btn', style: 'display:none',
     onClick: () => deliveredDialog([...picked], () => { picked.clear(); syncDeliver(); load(); }).catch(fail) }, '') : null;
   const syncDeliver = () => { if (!deliverBtn) return; deliverBtn.style.display = picked.size ? '' : 'none'; deliverBtn.textContent = `✅ 標記已送達（${picked.size}）`; };
+  // 2026-12-21（第 4 輪物流）：已到貨、已付款、超商取貨、還沒建過寄件單的 → 勾選「📦 建立寄件單」（綠界物流開著才有）
+  const lgPicked = new Set();
+  const lgBtn = canDeliver ? h('button', { class: 'btn', style: 'display:none', onClick: () => createShipments([...lgPicked], () => { lgPicked.clear(); syncLg(); load(); }).catch(fail) }, '') : null;
+  const syncLg = () => { if (!lgBtn) return; lgBtn.style.display = lgPicked.size ? '' : 'none'; lgBtn.textContent = `📦 建立寄件單（${lgPicked.size}）`; };
   const batchChip = state.batch ? h('span', { class: 'tag' }, `只看 ${state.batch} `,
     h('a', { href: '#', style: 'text-decoration:none', 'aria-label': '看全部團',
       onClick: (e) => { e.preventDefault(); state.batch = ''; batchChip.remove(); load(); } }, '✕')) : null;
@@ -35,6 +39,7 @@ export async function render(root, ctx) {
     h('input', { type: 'search', placeholder: '訂單編號 / 暱稱', style: 'width:200px', value: state.q, onInput: (e) => { state.q = e.target.value; clearTimeout(state.t); state.t = setTimeout(load, 250); } }),
     session.can('order.write') ? h('button', { class: 'btn', onClick: () => pickArrivedBatch(state.batch, load).catch(fail) }, '✈️ 這一團已到台灣') : null,
     deliverBtn,
+    lgBtn,
     session.can('payment.reconcile') ? h('button', { class: 'btn', onClick: reconcileDialog }, '付款對帳') : null,
     session.can('order.write') ? h('button', {
       class: 'btn primary', onClick: () => openCreateOrder(() => load()).catch(fail),
@@ -62,13 +67,16 @@ export async function render(root, ctx) {
     tbody.innerHTML = '';
     if (!orders.length) { tbody.append(h('tr', {}, h('td', { colspan: '8', class: 'empty' }, '沒有符合的訂單'))); return; }
     for (const o of orders) {
+      const lgReady = canDeliver && o.status === '已到貨' && o.paid && !o.logistics_id && o.pickup && o.pickup !== '宅配到府';
       const pick = canDeliver && o.status === '已出貨'
         ? h('input', { type: 'checkbox', 'aria-label': `選取 ${o.order_id}`, checked: picked.has(o.order_id), style: 'margin-right:6px',
-          onChange: (e) => { if (e.target.checked) picked.add(o.order_id); else picked.delete(o.order_id); syncDeliver(); } }) : null;
+          onChange: (e) => { if (e.target.checked) picked.add(o.order_id); else picked.delete(o.order_id); syncDeliver(); } })
+        : lgReady ? h('input', { type: 'checkbox', 'aria-label': `建寄件單 ${o.order_id}`, title: '勾選後可以一次建立綠界寄件單', checked: lgPicked.has(o.order_id), style: 'margin-right:6px',
+          onChange: (e) => { if (e.target.checked) lgPicked.add(o.order_id); else lgPicked.delete(o.order_id); syncLg(); } }) : null;
       tbody.append(h('tr', {},
         h('td', {}, pick, h('span', { class: 'mono' }, o.order_id), o.parent_order_id ? h('div', { class: 'tiny muted' }, `拆自 ${o.parent_order_id}`) : null),
         h('td', {}, o.nickname),
-        h('td', {}, statusTag(o.status)),
+        h('td', {}, statusTag(o.status), o.logistics_id ? h('a', { class: 'tag blue', href: `#/cvs`, style: 'margin-left:4px;text-decoration:none', title: '已建綠界寄件單' }, '📦') : null),
         session.can('order.read.price') ? h('td', {}, nt(o.total_twd)) : null,
         h('td', {}, o.paid ? h('span', { class: 'tag green' }, '已付') : h('span', { class: 'tag amber' }, '未付')),
         h('td', { class: 'small' }, o.items.map((i) => `${i.name_zh}${i.size ? `（${i.size}）` : ''}×${i.qty}`).join('、') || '—'),
@@ -363,4 +371,21 @@ export async function exportBackup() {
   ];
   downloadCsv(`heeehababy-orders-${twToday()}.csv`, cols, rows);
   toast(`已匯出 ${rows.length} 張訂單`);
+}
+
+
+/** 第 4 輪物流：勾選的訂單建立綠界寄件單，結果一張一張列出來（成功給寄件代碼、失敗給原因）。 */
+async function createShipments(ids, done) {
+  if (!ids.length) return;
+  if (!confirm(`要幫 ${ids.length} 張訂單建立綠界寄件單嗎？（建好之後到「超商寄件」列印託運單）`)) return;
+  const r = await POST('/api/v1/logistics/create', { order_ids: ids });
+  const body = h('div', {},
+    h('div', { class: 'banner ' + (r.failed ? 'warn' : 'info') }, `成功 ${r.created} 筆${r.failed ? `、失敗 ${r.failed} 筆` : ''}。到「超商寄件」可以列印託運單。`),
+    h('table', {}, h('tbody', {}, ...r.results.map((x) => h('tr', {},
+      h('td', { class: 'mono small' }, x.order_ids.join('、')),
+      h('td', {}, x.ok
+        ? h('div', {}, h('span', { class: 'tag green' }, '成功'), ` ${x.brand} ${x.store_name || ''}`, h('div', { class: 'mono small' }, `寄件代碼 ${[x.cvs_payment_no, x.cvs_validation_no].filter(Boolean).join(' ')}`))
+        : h('span', { class: 'tag red' }, x.message)))))));
+  modal('建立寄件單', body, [h('a', { class: 'btn primary', href: '#/cvs' }, '去超商寄件頁')]);
+  done();
 }

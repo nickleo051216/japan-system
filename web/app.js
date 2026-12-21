@@ -151,6 +151,9 @@ const ROUTES = [
     sub: '把商品與包裹，一張張對好。' },
   { path: 'scan', title: '掃碼核對工作站', cap: 'shipment.write', mod: () => import('./views/scan.js'),
     sub: '先掃包裹，再逐件掃商品，掃到別的包裹會跳出警示。' },
+  // 2026-12-21（第 4 輪，029）：綠界物流 C2C 超商店到店
+  { path: 'cvs', title: '超商寄件', cap: 'shipment.write', mod: () => import('./views/cvs.js'),
+    sub: '勾選訂單一鍵建綠界寄件單、列印託運單、看物流狀態。' },
   { path: 'logistics', title: '進貨物流綁定', cap: 'shipment.write', mod: () => import('./views/logistics.js'),
     sub: '把日本寄回來的物流單號綁到訂單。' },
   { path: 'catalog', title: '商品資料庫', cap: 'order.read', mod: () => import('./views/catalog.js'),
@@ -161,6 +164,8 @@ const ROUTES = [
     sub: '員工角色、小幫手邀請碼、客人名冊。' },
   { path: 'settings', title: '匯率・價目表・團別', cap: 'order.read', more: true, mod: () => import('./views/settings.js'),
     sub: '匯率、日幣對台幣價目表、開團與店家設定。' },
+  { path: 'cvs-settings', title: '物流設定', cap: 'settings.write', more: true, mod: () => import('./views/cvs-settings.js'),
+    sub: '綠界物流開關、寄件人、超商、金鑰。' },
   { path: 'payments', title: '金流設定', cap: 'settings.write', more: true, mod: () => import('./views/payments.js'),
     sub: '綠界刷卡與 ATM 的串接設定。' },
   { path: 'audit', title: '稽核軌跡', cap: 'audit.read', more: true, mod: () => import('./views/audit.js'),
