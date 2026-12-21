@@ -1,4 +1,5 @@
-import { GET, POST, h, nt, statusTag, toast, fail, modal, session } from '../app.js';
+import { GET, POST, h, nt, statusTag, toast, fail, modal, session, dt } from '../app.js';
+import { deliveredDialog } from './orders.js';
 
 /** F-09 看圖理貨 — 對照客人原始圖片撿貨。 */
 export async function render(root) {
@@ -8,7 +9,34 @@ export async function render(root) {
     + '建議改走「掃碼核對工作站」。'));
   root.append(wrap);
 
+  const shippedBox = h('div', {});
+  root.append(shippedBox);
+
+  /** 2026-12-21（第 3 輪 B）：已出貨、還沒結案的單 → 勾選後一次「標記已送達」。出貨滿 N 天也會自動結案。 */
+  async function loadShipped() {
+    shippedBox.innerHTML = '';
+    if (!session.can('shipment.write')) return;
+    const rows = await GET('/api/v1/orders/list?status=' + encodeURIComponent('已出貨'));
+    if (!rows.length) return;
+    const picked = new Set();
+    const btn = h('button', { class: 'btn primary sm', disabled: true,
+      onClick: () => deliveredDialog([...picked], () => loadShipped().catch(fail)).catch(fail) }, '✅ 標記已送達');
+    const sync = () => { btn.disabled = !picked.size; btn.textContent = picked.size ? `✅ 標記已送達（${picked.size}）` : '✅ 標記已送達'; };
+    const boxes = rows.map((o) => h('input', { type: 'checkbox', value: o.order_id, 'aria-label': `選取 ${o.order_id}`,
+      onChange: (e) => { if (e.target.checked) picked.add(o.order_id); else picked.delete(o.order_id); sync(); } }));
+    const all = h('input', { type: 'checkbox', 'aria-label': '全選',
+      onChange: (e) => { for (const b of boxes) { b.checked = e.target.checked; if (b.checked) picked.add(b.value); else picked.delete(b.value); } sync(); } });
+    shippedBox.append(h('div', { class: 'card', style: 'margin-top:14px' },
+      h('div', { class: 'card-head' }, h('h2', {}, `🚚 已出貨、等送達（${rows.length} 張）`), h('div', { class: 'spacer' }), btn),
+      h('p', { class: 'tiny muted', style: 'margin:0 0 8px' }, '物流送達就算結案，客人不用按「已收到」。沒標的話，出貨滿幾天（設定頁可以改，預設 7 天）晚上會自動結案。'),
+      h('div', { class: 'table-wrap' }, h('table', {},
+        h('thead', {}, h('tr', {}, h('th', {}, all), h('th', {}, '訂單'), h('th', {}, '客人'), h('th', {}, '建立'))),
+        h('tbody', {}, ...rows.map((o, i) => h('tr', {},
+          h('td', {}, boxes[i]), h('td', { class: 'mono' }, o.order_id), h('td', {}, o.nickname), h('td', { class: 'tiny muted' }, dt(o.created_at)))))))));
+  }
+
   async function load() {
+    loadShipped().catch(fail);
     const orders = await GET('/api/v1/packing/list');
     wrap.innerHTML = '';
     if (!orders.length) { wrap.append(h('div', { class: 'card' }, h('div', { class: 'empty' }, '目前沒有已到貨待出貨的訂單'))); return; }

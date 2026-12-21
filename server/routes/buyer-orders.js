@@ -18,7 +18,10 @@ const storage = require('../lib/storage');
 const checkoutPrefs = require('../lib/checkout-prefs');
 const pk = require('../lib/pickup');
 const schema = require('../lib/schema');
-const { orderShape, statementShape, bget, bpost, err, num, int } = require('./buyer');
+const ownerNotify = require('../lib/owner-notify');
+const customerNotify = require('../lib/customer-notify');
+const AUTO_QUOTE_REASON = '價格已確認，自動報價';
+const { orderShape, statementShape, priceTrusted, bget, bpost, err, num, int } = require('./buyer');
 
 async function myOrder(orderId, user) {
   const row = await db.one(
@@ -155,7 +158,30 @@ bpost('/api/v1/orders/checkout', async ({ me, body }) => {
     }
     return id;
   });
-  return ok(await orderShape(await db.one('SELECT * FROM orders WHERE order_id = ?', orderId)));
+  // 2026-12-21（第 3 輪 C）：每一項的價格都可信（priceTrusted，跟購物車的 price_trusted 同一支）、店主沒關自動報價
+  // → 直接成立「已報價」（運費上面已照取貨方式和免運門檻算好），推一則報價通知。任何一項不可信 → 照舊待確認。
+  let autoQuoted = false;
+  if ((await db.setting('auto_quote', '')) !== 'off' && items.every(priceTrusted)) {
+    try {
+      await state.transition(orderId, state.STATUS.QUOTED, { actor: 'system', reason: AUTO_QUOTE_REASON });
+      autoQuoted = true;
+    } catch (e) {
+      // 例如有 0 元品項（不應該發生，priceTrusted 已經擋了）：留在待確認讓店主報價，結帳本身不失敗。
+      console.warn('[checkout] 自動報價沒成功，留在待確認：', orderId, e.code || '', e.message);
+    }
+  }
+  const orderRow = await db.one('SELECT * FROM orders WHERE order_id = ?', orderId);
+  const created = await orderShape(orderRow);
+  const pieces = created.items.reduce((a, i) => a + i.qty, 0);
+  if (autoQuoted) {
+    await customerNotify.orderQuoted(orderRow, { itemCount: pieces, statementDaysRaw: await db.setting('statement_days', '') });
+  }
+  // 2026-12-21（第 3 輪 A）：通知店主有新訂單（自動報價了就寫金額，沒有就寫待報價）
+  const ntd = 'NT$' + Math.round(created.total_twd).toLocaleString('en-US');
+  await ownerNotify.alert({ kind: 'new_order', target: orderId, ref: orderId,
+    title: `${me.nickname || '客人'} 下了新訂單 ${orderId}，${pieces} 件，${autoQuoted ? `已自動報價 ${ntd}` : '待報價'}`,
+    body: created.items.slice(0, 5).map((i) => `${i.name} ×${i.qty}`).join('\n') + (created.items.length > 5 ? `\n…等 ${created.items.length} 項` : '') });
+  return ok(created);
 });
 
 // ---- 19–20 訂單 ------------------------------------------------------------
@@ -242,7 +268,7 @@ bget('/api/v1/statements/list', async ({ me }) => {
   const unbilled = await db.one(
     `SELECT count(*) AS count, coalesce(sum(total_twd), 0) AS amount FROM orders
       WHERE line_user_id = ? AND statement_id IS NULL AND payment_status <> '已核對'
-        AND status IN ('已報價','已到貨','已出貨','已送達')`, me.line_user_id);
+        AND status IN ('已報價','已購買','已到貨','已出貨','已送達')`, me.line_user_id);
   // 2026-12-21（QA A4）：後台單張收款的單（已核對）不算未結算，不然前台一直顯示「現在就結帳」，按下去 409。
   return ok({
     statements: withOrders,
@@ -314,6 +340,10 @@ bpost('/api/v1/statements/report-transfer', async ({ me, body }) => {
     if (e.code !== '42703') throw e;   // 022 還沒跑：截圖先不存，回報本身照常
     if (proof) console.warn('[buyer] 022 還沒跑，匯款截圖沒有記到對帳單上：', proof);
   }
+  // 2026-12-21（第 3 輪 A）：通知店主去核對
+  await ownerNotify.alert({ kind: 'transfer_reported', target: s.statement_id, ref: `${s.statement_id}:${last5}`,
+    title: `${me.nickname || '客人'} 回報匯款 NT$${Math.round(num(s.total_amount)).toLocaleString('en-US')}，末五碼 ${last5}`,
+    body: `對帳單 ${s.statement_id}，請到付款對帳核對${proof ? '（有附截圖）' : ''}` });
   // 2026-12-21（QA A5）：回應也要帶 order_ids（以前是 []，前台顯示「共 0 筆」）
   const ids = await db.all('SELECT order_id FROM orders WHERE statement_id = ? ORDER BY order_id', s.statement_id);
   return ok(statementShape({ ...(await db.one('SELECT * FROM statements WHERE statement_id = ?', s.statement_id)), order_ids: ids.map((o) => o.order_id) }));

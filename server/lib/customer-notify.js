@@ -87,6 +87,26 @@ async function orderOutOfStock(order) {
     payload: { order_id: order.order_id, path: 'orders', text } });
 }
 
+/**
+ * 訂單的品項在日本都買齊了（已報價 → 已購買，028）。種類沿用 bought（020），
+ * payload.ref 用 order-bought:訂單編號，同一張單只通知一次。
+ */
+async function orderBought(order, { names = [] } = {}) {
+  const what = names.length ? `「${names.slice(0, 3).join('、')}」${names.length > 3 ? `等 ${names.length} 件` : ''}` : `訂單 ${order.order_id} 的商品`;
+  const text = `🛍️ 已經在日本買到囉\n\n你訂的${what}已經在日本買到囉，回台後會再通知你 🙌\n`
+    + `（訂單 ${order.order_id}）\n\n查看訂單 👉\n${link('orders')}`;
+  return soft({ kind: 'bought', lineUserId: order.line_user_id, orderId: order.order_id,
+    payload: { ref: `order-bought:${order.order_id}`, type: 'order', order_id: order.order_id, path: 'orders', text } });
+}
+
+/** 訂單到台灣了（已購買 → 已到貨，028）。種類 arrived（005 起就有，之前沒有路徑會發）。 */
+async function orderArrived(order) {
+  const text = `📦 到貨通知\n\n訂單 ${order.order_id} 的商品已經到台灣囉，`
+    + `店家整理好就會幫你出貨 🙏\n\n查看訂單 👉\n${link('orders')}`;
+  return soft({ kind: 'arrived', lineUserId: order.line_user_id, orderId: order.order_id,
+    payload: { order_id: order.order_id, path: 'orders', text } });
+}
+
 /** 許願現場缺貨。 */
 async function wishOutOfStock(w) {
   const text = `😢 你許的願「${w.item_name}」這次現場缺貨\n\n店家會留意下次採買，有消息再通知你 🙏\n\n`
@@ -95,4 +115,4 @@ async function wishOutOfStock(w) {
     payload: { wish_id: w.wish_id, path: 'wish', text } });
 }
 
-module.exports = { orderQuoted, wishQuoted, transferVerified, orderOutOfStock, wishOutOfStock, statementText, link, soft, mdOf: mdIso };
+module.exports = { orderQuoted, wishQuoted, transferVerified, orderOutOfStock, orderBought, orderArrived, wishOutOfStock, statementText, link, soft, mdOf: mdIso };

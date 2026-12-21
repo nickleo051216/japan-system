@@ -10,7 +10,7 @@ const money = require('../lib/money');
 
 const ntw = (n) => 'NT$' + Number(n).toLocaleString('zh-TW', { maximumFractionDigits: 0 });
 const err = (code, message, status = 400) => Object.assign(new Error(message), { code, status });
-const ACTIVE = [STATUS.PENDING, STATUS.QUOTED, STATUS.ARRIVED, STATUS.SHIPPED, STATUS.DELIVERED];
+const ACTIVE = [STATUS.PENDING, STATUS.QUOTED, STATUS.BOUGHT, STATUS.ARRIVED, STATUS.SHIPPED, STATUS.DELIVERED];
 
 /**
  * 店主通知（notifications.audience = owner）點了要去哪裡（2026-12-21 周小姐回報：一律到採買清單「全部」）。
@@ -23,7 +23,9 @@ const OWNER_NOTIF_LINK = {
   ecpay_issue: '#/statements',      // QA Y8：綠界金額對不上、重複付款
   notify_failed: null,              // LINE 發不出去：後台沒有對應的頁面，只顯示不連
 };
-const ownerNotifLink = (kind) => (kind in OWNER_NOTIF_LINK ? OWNER_NOTIF_LINK[kind] : '#/board?f=issue');
+// 第 3 輪 A：新訂單、付款、回報匯款、AI 認不出來、出貨申請（server/lib/owner-notify.js）
+const ownerNotifLink = (kind, target) => (kind in OWNER_NOTIF_LINK ? OWNER_NOTIF_LINK[kind]
+  : require('../lib/owner-notify').linkOf(kind, target) || '#/board?f=issue');
 
 /** 後台每一頁要的權限（跟 web/app.js 的 ROUTES 一樣）。看不到的頁面，首頁就不給連結（點了只會被彈回總覽）。 */
 const ROUTE_CAP = {
@@ -101,12 +103,15 @@ get('/api/v1/dashboard/summary', async ({ actor, query }) => {
 
   const todo = [];
   for (const n of await db.all("SELECT * FROM notifications WHERE audience = 'owner' AND read_at IS NULL ORDER BY created_at DESC LIMIT 20")) {
-    todo.push({ urgency: 1, kind: n.kind, title: n.title, body: n.body, link: ownerNotifLink(n.kind), notif_id: n.notif_id });
+    todo.push({ urgency: 1, kind: n.kind, title: n.title, body: n.body, link: ownerNotifLink(n.kind, n.target), notif_id: n.notif_id });
   }
   // 2026-12-21：數字跟點進去的清單一致 —— 這一團還沒付、沒缺貨／取消的（跟「待收款」數字格同一個條件）。
   const unpaidCount = orders.filter((o) => !o.paid).length;
   if (unpaidCount) todo.push({ urgency: 2, kind: 'unpaid', title: `${unpaidCount} 張訂單待收款`, body: `未收款 ${ntw(unpaid)}`,
     link: '#/orders?unpaid=1' + (batch ? '&batch=' + encodeURIComponent(batch) : '') });
+  // 028：買齊了、還在日本的單。回台後到訂單管理按「這一團已到台灣」。
+  const boughtCount = orders.filter((o) => o.status === STATUS.BOUGHT).length;
+  if (boughtCount) todo.push({ urgency: 3, kind: 'bought', title: `${boughtCount} 張訂單已購買，等回台灣`, body: '東西到台灣後按「這一團已到台灣」', link: '#/orders?status=' + encodeURIComponent('已購買') });
   // 2026-12-21（QA O10）：待出貨不分團（跟數字格、理貨頁一樣，理貨頁本來就列全部團的已到貨）
   const toShip = Number((await db.one("SELECT count(*) AS n FROM orders WHERE status = '已到貨'")).n);
   if (toShip) todo.push({ urgency: 3, kind: 'to_ship', title: `${toShip} 張訂單待出貨`, body: '可列印標籤後掃碼核對', link: '#/packing' });
@@ -171,6 +176,7 @@ get('/api/v1/dashboard/summary', async ({ actor, query }) => {
   const counts = await db.one(
     `SELECT count(*) FILTER (WHERE NOT paid AND status NOT IN ('缺貨','已取消')) AS unpaid,
             count(*) FILTER (WHERE status IN ('待確認','已報價')) AS to_buy,
+            count(*) FILTER (WHERE status = '已購買') AS bought,
             count(*) FILTER (WHERE status = '已到貨') AS to_ship,
             count(*) FILTER (WHERE status = '已出貨') AS shipping,
             count(*) FILTER (WHERE status = '已送達') AS done,
@@ -282,11 +288,11 @@ post('/api/v1/settings/batch', async ({ actor, body }) => {
 async function overviewNumbers(batch, batchRow, actor) {
   const deadlineDays = parseInt(await db.setting('payment_deadline_days', '2'), 10) || 2;
   const o = await db.one(
-    `SELECT count(*) FILTER (WHERE status IN ('待確認','已報價','已到貨','已出貨') AND batch = ?) AS active,
+    `SELECT count(*) FILTER (WHERE status IN ('待確認','已報價','已購買','已到貨','已出貨') AND batch = ?) AS active,
             count(*) FILTER (WHERE status = '已到貨') AS to_ship,
             count(*) FILTER (WHERE status = '待確認') AS pending,
             count(*) FILTER (WHERE status = '缺貨') AS oos,
-            count(*) FILTER (WHERE status = '已報價' AND batch = ?) AS quoted_in_batch
+            count(*) FILTER (WHERE status IN ('已報價','已購買') AND batch = ?) AS quoted_in_batch
        FROM orders`, batch || '', batch || '');
   const shippedRecent = Number((await db.one(
     `SELECT count(DISTINCT o.order_id) AS n FROM orders o JOIN shipments s ON s.order_id = o.order_id
@@ -328,7 +334,7 @@ async function overviewNumbers(batch, batchRow, actor) {
       wish_votes: { n: votes, link: '#/wishes?tab=' + q('牆上') },
       to_ship: { n: Number(o.to_ship), link: '#/packing' },
       payment_info: { n: Number(st.to_check), link: '#/statements?status=' + q('待官方確認') },
-      active_orders: { n: Number(o.active), link: '#/orders?status=' + q('待確認,已報價,已到貨,已出貨') + (batch ? '&batch=' + q(batch) : '') },
+      active_orders: { n: Number(o.active), link: '#/orders?status=' + q('待確認,已報價,已購買,已到貨,已出貨') + (batch ? '&batch=' + q(batch) : '') },
       arriving_7d: { n: arriving, link: '#/orders?status=' + q('已出貨') + '&shipped_within=7' },
       open_issues: { n: procIssues, link: '#/board?f=issue' + (batch ? '&batch=' + q(batch) : '') },
     },
@@ -386,10 +392,33 @@ const SHOP_FIELDS = [
   { key: 'show_trip_card',        label: '客人首頁的團卡',   type: 'choice',
     options: [['', '自動（有開團才顯示）'], ['show', '一律顯示'], ['hide', '一律隱藏']],
     hint: '客人 LINE 首頁上方那張「這一團」卡片要不要出現' },
+  // 2026-12-21（第 3 輪 C）：照片／喊單上有價格就自動報價
+  { key: 'auto_quote',            label: '自動報價',         type: 'choice',
+    options: [['', '開（照片上有價格、喊單、許願報價的單，結帳時直接成立「已報價」）'], ['off', '關（每一張單都等店主報價）']],
+    hint: 'AI 信心低、或有任何一項沒有價格的單，還是會等你報價。自動報價的單在開對帳單前都可以「修改報價」。' },
+  // 2026-12-21（第 3 輪 A）：哪些事要推 LINE 給店主。沒勾的只寫進後台通知。缺貨、部分買到、取消申請一直會推。
+  { key: 'owner_notify_kinds',    label: '要推 LINE 給店主的通知', type: 'multi',
+    options: require('../lib/owner-notify').KINDS,
+    hint: '沒勾的只會出現在後台首頁「今天要處理」。缺貨、部分買到、取消申請一直都會推。' },
+  // 2026-12-21（第 3 輪 B）：已出貨滿幾天自動變「已送達」（每天晚上的排程一起做）
+  { key: 'auto_deliver_days',     label: '出貨後自動結案（天）', type: 'int', lo: 1, hi: 60,
+    hint: '已出貨滿這麼多天就自動變「已送達」，客人不用按「已收到」。留空＝7 天' },
 ];
 
 /** Normalise one field for storage, or throw a 400 the owner can act on. */
 function shopValue(field, raw) {
+  if (field.type === 'multi') {
+    // 存 JSON 陣列。全部取消勾選是 []（都不推），跟沒設定（''，全開）不一樣。
+    let list = raw;
+    if (typeof raw === 'string') {
+      if (!raw.trim()) return '';
+      try { list = JSON.parse(raw); } catch { throw err('BAD_SETTING', `${field.label}的格式不正確`); }
+    }
+    if (!Array.isArray(list)) throw err('BAD_SETTING', `${field.label}的格式不正確`);
+    const keys = field.options.map(([k]) => k);
+    if (list.some((k) => !keys.includes(k))) throw err('BAD_SETTING', `${field.label}的選項不正確`);
+    return JSON.stringify(keys.filter((k) => list.includes(k)));
+  }
   const v = String(raw ?? '').trim();
   if (!v) {
     if (field.required) throw err('BAD_SETTING', `${field.label}不能空白`);

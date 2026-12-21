@@ -15,6 +15,7 @@ const drops = require('../lib/drops');
 const { now, uid } = require('../lib/ids');
 const { READABLE_SQL, PHOTO_PLACEHOLDER } = require('../lib/wish');
 const audit = require('../lib/audit');
+const ownerNotify = require('../lib/owner-notify');
 const { OCR_MAX_ATTEMPTS, PHOTO_ORDER_NAME, ocrState, looksLikeFile, cartShape, bget, bpost, err, num } = require('./buyer');
 const budget = require('../lib/wish-budget');
 const ocrHealth = require('../lib/ocr-health');
@@ -192,10 +193,12 @@ bpost('/api/v1/cart/update', async ({ me, body }) => {
   // 讓 AI 繼續把品名和價格填進來（確認一樣走 /cart/confirm，辨識中會擋）。客人自己填了價格就算確認。
   const ocrPending = row.source === 'image' && ocrState(row) === 'pending';
   const confirmNow = !ocrPending || priceEdited;
+  // 2026-12-21（第 3 輪 C，028）：客人改了價格 → 記 price_edited_by_buyer，AI 的信心度保留原樣（後台抽查看得到）。
+  // 028 還沒跑：照舊把信心提到 high（AI 不會再覆蓋、自動報價也當可信）。
   const has028 = await schema.hasColumn('cart_items', 'price_edited_by_buyer');
   await db.run(
     `UPDATE cart_items SET name = ?, jpy_taxed = ?, price_twd = ?, qty = ?, note = ?
-            ${confirmNow ? ", ai_confidence = 'high', status = 'confirmed'" : ''}
+            ${confirmNow ? (has028 ? ", status = 'confirmed'" : ", ai_confidence = 'high', status = 'confirmed'") : ''}
             ${has028 && priceEdited ? ', price_edited_by_buyer = true' : ''}
       WHERE cart_id = ?`,
     name, jpy, twd, qty, note, row.cart_id);
@@ -891,6 +894,11 @@ async function ocrFailed(body) {
     `UPDATE cart_items SET ocr_claimed_at = NULL, note = CASE WHEN ? THEN ? ELSE note END
       WHERE cart_id = ? AND ai_confidence = 'low' AND price_twd IS NULL`,
     done, '照片沒辨識出來，請自行填寫品名和價格（或等店家報價）', cartId);
+  // 2026-12-21（第 3 輪 A）：試滿次數還認不出來 → 要人工報價，通知店主（同一位客人 30 分鐘內合併）
+  if (done && row.price_twd === null) {
+    const m = await db.one('SELECT nickname FROM members WHERE line_user_id = ?', row.line_user_id);
+    await ownerNotify.ocrFailed({ lineUserId: row.line_user_id, nickname: m && m.nickname, cartId });
+  }
   return { cart_id: cartId, applied: false, failed: true, done,
     cart_item: await shapeOne(await db.one('SELECT * FROM cart_items WHERE cart_id = ?', cartId)) };
 }
@@ -938,6 +946,11 @@ post('/api/v1/ocr/result', async ({ body, req }) => {
       WHERE cart_id = ?`,
     name, body.name_ja || row.name_ja, jpyOut, priceOut, confidence,
     priceOut === null ? '無法辨識金額，請自行填寫' : null, OCR_MAX_ATTEMPTS, cartId);
+  // 2026-12-21（第 3 輪 A）：AI 讀不到價錢 → 要人工報價，通知店主（同一位客人 30 分鐘內合併）
+  if (priceOut === null) {
+    const m = await db.one('SELECT nickname FROM members WHERE line_user_id = ?', row.line_user_id);
+    await ownerNotify.ocrFailed({ lineUserId: row.line_user_id, nickname: m && m.nickname, cartId });
+  }
   return ok({ cart_id: cartId, applied: true,
     cart_item: await shapeOne(await db.one('SELECT * FROM cart_items WHERE cart_id = ?', cartId)) });
 }, { idempotent: false });

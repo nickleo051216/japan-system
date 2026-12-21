@@ -64,7 +64,7 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 | 19 | GET | `/orders/list` | 我的訂單（**既有端點，買家只看自己的**） | orders, order_items |
 | 20 | GET | `/orders/detail` | 訂單明細（既有端點） | orders… |
 | 21 | POST | `/orders/split-request` | 申請／取消先出貨 | orders.split_shipped |
-| 22 | POST | `/orders/received` | 我已收到 | orders（已出貨→已送達） |
+| 22 | POST | `/orders/received` | 我已收到（v2.5 起**前台已不使用**，端點保留相容） | orders（已出貨→已送達） |
 | 23 | GET | `/shipments/track` | 物流貨態 | shipments |
 | 24 | GET | `/statements/list` | 對帳單＋未結算彙總 | statements, orders |
 | 25 | POST | `/statements/report-transfer` | 銀行轉帳回報末五碼 | statements |
@@ -99,6 +99,7 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 { "cart_id": "C-…", "source": "text|image|broadcast|wish|reorder", "ref": "BC-0913-002 | ocr_temp_… | W-104 | null",
   "name": "Pigeon 奶瓶", "name_ja": "", "jpy_taxed": 1000, "price_twd": 400, "qty": 2,
   "ai_confidence": "high|medium|low", "status": "pending|confirmed",
+  "price_trusted": true, "price_edited_by_buyer": false,
   "note": "", "file_name": null, "image_url": null, "created_at": "…",
   "locked": false, "cancel_status": null, "cancel_note": null }
 ```
@@ -108,7 +109,7 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 
 ### Order
 ```json
-{ "order_id": "ORD-…", "batch": "T-260913", "status": "待確認|已報價|已到貨|已出貨|已送達|缺貨|已取消",
+{ "order_id": "ORD-…", "batch": "T-260913", "status": "待確認|已報價|已購買|已到貨|已出貨|已送達|缺貨|已取消",
   "payment_status": "待付款|待官方確認|已核對", "paid": false,
   "total_twd": 1940, "ship_fee_twd": 70, "split_shipped": false, "statement_id": null,
   "ship_group_id": null, "parent_order_id": null,
@@ -119,6 +120,11 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
   "shipments": [ { "shipment_id": "…", "carrier": "tcat|cvs711|cvsfami", "tracking_no": "…", "shipped_at": "…", "eta": "…",
                    "status": "shipped|arrived_store|picked_up|returned" } ] }
 ```
+
+訂單進度（v2.5，028）：`待確認`（等店家報價）→ `已報價`（報好價、等採買）→ **`已購買`**（全部品項在日本買到了，還沒回台灣）→ `已到貨`（回到台灣，等出貨）→ `已出貨` → `已送達`。另有終點 `缺貨`、`已取消`。
+- `已購買` 是自動的：整張單的品項都買到時由後端轉。`已到貨` 改成店家回台後手動標記（以前買齊就直接變已到貨）。
+- 028 還沒在正式庫執行前，後端照舊直接轉 `已到貨`，所以前台兩種都要能顯示。
+- 品項的 `item_status` 不變：買到了仍是 `已到貨`（指「這一項買到了」），看整張單在哪裡請看訂單的 `status`。
 
 ### Statement
 ```json
@@ -305,6 +311,7 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 - 取貨地址從會員資料帶入（前台不傳地址，避免竄改）
 - v1.8：`pickup`、`invoice`、`note` 沒帶時，用客人的結帳偏好（第 42 項）補。`invoice` 多收 `donate_code`（捐贈碼）、`company`（統編的公司抬頭），訂單的 `invoice` 文字會寫成「捐贈發票 168001」「統編 12345678 好好股份有限公司」。
 - 成立：`status=待確認`、`payment_status=待付款`、品項 `item_status=待採買`、購物車品項移出
+- **v2.5（2026-12-21）自動報價**：每一項都 `price_trusted: true`、而且店家沒關 `shop.auto_quote` → 回應的 `status` 直接是 **`已報價`**（`status_log` 多一筆「待確認 → 已報價」，原因「價格已確認，自動報價」），運費照取貨方式和免運門檻算好，客人會收到一則報價 LINE（`quoted`）。前台看到 `已報價` 可以顯示「訂單成立，可以現在結帳」。任何一項不可信 → 照舊 `待確認`。
 - **同一 Idempotency-Key 重送只成立一張**
 
 ### 21. `POST /orders/split-request`
@@ -312,7 +319,7 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 （v1.6 起建議改用第 30 項拆單申請：店主核准後真的拆出子訂單、產生出貨單。這支保留相容。）
 
 ### 30. `POST /ship-requests/create`（v1.6 併單／拆單）
-- 併單 `{ kind:"merge", order_ids:[…2～10 張], ship_to_order_id?, note? }`：都要是自己的、「已報價」或「已到貨」、還沒在出貨單裡。
+- 併單 `{ kind:"merge", order_ids:[…2～10 張], ship_to_order_id?, note? }`：都要是自己的、「已報價」、「已購買」（v2.5）或「已到貨」、還沒在出貨單裡。
   `ship_to_order_id` 是寄送地址用哪一張（預設第一張），回傳的 `order_ids` 會把它排第一。
 - 拆單 `{ kind:"split", order_id, item_ids?, note? }`：訂單「已報價」、挑的品項都「已到貨」、至少留一項之後寄；不帶 `item_ids` = 已到貨的全部先寄。
 - **寄送方式（v1.7，兩種申請都可以帶，選填）** `pickup`：
@@ -368,6 +375,8 @@ InboxItem：`{ notif_id, kind, title, text, body, path, order_id, statement_id, 
   | `shipped` 出貨、`ship_request` 出貨申請 | `orders` |
   | `wish_broadcast` 許願開喊單 | `live` |
   | `bought` 小幫手買到了 | 加進訂單 → `orders`；放進購物車 → `cart` |
+  | `bought` 訂單在日本買齊了（v2.5，028）：「你訂的〇〇已經在日本買到囉，回台後會再通知你」 | `orders` |
+  | `arrived` 訂單到台灣了（v2.5，028） | `orders` |
   | `wish_auto` 許願預算自動處理（v1.8） | 自動保留 → `cart`；略過／在中間 → `wish` |
   | `payment_reminder` 逾期付款提醒（v1.8） | `stmt` |
 - 資料來源就是 LINE 通知佇列：LINE 沒送達也看得到
@@ -419,6 +428,8 @@ InboxItem：`{ notif_id, kind, title, text, body, path, order_id, statement_id, 
 - 結帳（第 18 項）沒帶 `pickup`／`invoice`／`note` 時用這裡的預設。店家在訂單明細、出貨單上看得到這份偏好。
 
 ### 22. `POST /orders/received`
+> **v2.5（2026-12-21）起前台已不使用**：物流送達就算結案，改成店家在後台「標記已送達」，或出貨滿 N 天（預設 7）自動變已送達。端點保留，舊版前台不會壞。
+
 請求 `{ order_id }`；僅「已出貨」可改為「已送達」，否則 `409 ILLEGAL_TRANSITION`（由 DB trigger 擋）
 
 ### 23. `GET /shipments/track?order_id=`
@@ -467,6 +478,20 @@ BASE=https://<部署網址>/api/v1 node scripts/buyer-contract.test.js
 **47/47 通過 = 前台可直接接上。**
 
 ---
+
+## 4.1 v2.5 第 3 輪（2026-12-21，訂單「已購買」階段；028）
+
+| # | 變更 | 端點 |
+|---|---|---|
+| 1 | **訂單 `status` 多一種 `已購買`**：全部品項在日本買到了、還沒回台灣。進度：待確認 → 已報價 → 已購買 → 已到貨 → 已出貨 → 已送達（見 §3 Order） | 19、20 |
+| 2 | 轉「已購買」時 LINE 通知（`bought`，`path=orders`）；店家標記到台灣時 LINE 通知（`arrived`，`path=orders`） | 34 |
+| 3 | `GET /statements/list` 的 `unbilled`、提前結帳（41）、自動結算都算進「已購買」的單 | 24、41 |
+| 4 | 出貨申請併單（30）：「已購買」的單也可以併；拆單（30）：「已購買」回 `409 NOT_SPLITTABLE`「商品都買到了，回台後會一起寄，不用拆」 | 30 |
+
+| 6 | **照片／喊單上有價格就自動報價**：CartItem 多 `price_trusted`（可不可以直接當報價）、`price_edited_by_buyer`（客人自己改過價格）；`/home/summary` 的 `shop.auto_quote`（店家開關，預設 `true`）；結帳回應的 `status` 可能直接是 `已報價`。可信：喊單、許願報價；拍照下單 AI 信心 high／medium，或客人改過價格。客人打字的文字單不算。客人改價格**不再**把 `ai_confidence` 改成 high | 3、4、8、18 |
+| 5 | **拿掉「我已收到」按鈕**：已出貨 → 已送達改成店家標記，或出貨滿 N 天（預設 7）自動結案。`POST /orders/received` 保留但前台已不使用。已送達不推 LINE | 22 |
+
+前台要做：訂單狀態標籤、篩選、進度條加上「已購買」（建議文案：「已在日本買到，等回台灣」）；拿掉「我已收到」按鈕（已出貨的單可以寫「物流送達後會自動完成」）。沒有新端點、沒有新欄位。
 
 ## 4.2 v2.4 正式環境實測修正（2026-12-21）
 

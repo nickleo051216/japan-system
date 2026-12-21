@@ -726,7 +726,7 @@ async function generateStatements(by, lineUserId = null) {
     const orders = await db.all(
       `SELECT order_id, line_user_id, total_twd FROM orders
         WHERE statement_id IS NULL AND payment_status <> '已核對'
-          AND status IN ('已報價','已到貨','已出貨','已送達')
+          AND status IN ('已報價','已購買','已到貨','已出貨','已送達')
           AND (?::text IS NULL OR line_user_id = ?)
         ORDER BY line_user_id, order_id FOR UPDATE`,
       lineUserId, lineUserId);
@@ -794,7 +794,11 @@ async function runAutoStatements(req) {
   // 逾期提醒每天都跑（跟今天是不是結算日無關）；提醒失敗不擋結算。
   let reminded = 0;
   try { reminded = await remindOverdue(); } catch (e) { console.error('[cron] 逾期提醒失敗：', e.message); }
-  const base = { date: today.ymd, statement_days: days || statementDays.DEFAULT, reminded };
+  // 2026-12-21（第 3 輪 B）：已出貨滿 N 天自動變已送達。每天都跑；失敗不擋結算。
+  let autoDelivered = null;
+  try { autoDelivered = await require('../lib/deliver').autoDeliver(); } catch (e) { console.error('[cron] 自動結案失敗：', e.message); }
+  const base = { date: today.ymd, statement_days: days || statementDays.DEFAULT, reminded,
+    auto_delivered: autoDelivered ? autoDelivered.count : null };
   if (autoMode === 'off') return { ...base, ran: false, reason: '店主關掉了自動結算' };
   if (!statementDays.isDue(days)) return { ...base, ran: false, reason: '今天不是結算日', next: statementDays.nextDue(days) };
   if (last === today.ymd) return { ...base, ran: false, reason: '今天已經結算過了' };

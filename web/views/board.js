@@ -1,6 +1,7 @@
 import { GET, POST, h, nt, jpy, pct, toast, fail, modal, session } from '../app.js';
 import { compressImage } from './shop.js';
 import { loadCarts, mountCarts } from './carts.js';
+import { arrivedBatchDialog } from './orders.js';
 
 /**
  * 連線採買清單（2026-11-25 照周小姐影片 3；原「現場採購看板」）。
@@ -70,6 +71,11 @@ export async function render(root, ctx) {
     const search = h('input', { type: 'search', placeholder: '搜尋商品、品牌、下單的客人…', value: q });
     search.addEventListener('input', () => { q = search.value.trim(); drawList(); });
     wrap.append(h('button', { class: 'btn primary', type: 'button', style: 'width:100%;margin:12px 0 0', onClick: scanDialog }, '📷 掃標籤・補登漏喊商品'));
+    // 028：買齊的訂單是「已購買」（還在日本），整團回到台灣時按這裡，一次標成已到貨（會先確認件數）。
+    if (session.can('order.write') && batch) {
+      wrap.append(h('button', { class: 'btn', type: 'button', style: 'width:100%;margin:8px 0 0',
+        onClick: () => arrivedBatchDialog(batch, () => load()).catch(fail) }, `✈️ ${batch} 這一團已到台灣`));
+    }
     wrap.append(h('div', { class: 'lc-tools' },
       h('div', { class: 'chips' }, ...FILTERS.filter((f) => (!f.carts || carts) && (!f.cancel || (cancels && cancels.length))).map((f) => h('button', {
         type: 'button', class: 'chip' + (f.key === filter ? ' on' : '') + (f.carts || f.cancel ? ' cart-chip' : ''), onClick: () => { filter = f.key; draw(); },

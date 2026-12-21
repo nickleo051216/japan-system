@@ -20,6 +20,7 @@ const config = require('../lib/config');
 const ecpay = require('../lib/ecpay');
 const drops = require('../lib/drops');
 const notify = require('../lib/notify');
+const ownerNotify = require('../lib/owner-notify');
 const { get, post, raw, ok, readForm, sendText } = require('../lib/http');
 const { uid, now } = require('../lib/ids');
 
@@ -131,6 +132,13 @@ async function handleReturn(p) {
         text: `✅ 付款成功\n\n對帳單 ${s.statement_id} 已收到 ${ntd(trade.amount_twd)}（信用卡）\n謝謝您 🙏\n\n`
           + `查看對帳單 👉\n${config.buyerLiffUrl}?path=stmt` } });
     notify.poke();
+  }
+  // 2026-12-21（第 3 輪 A）：通知店主收到錢（重複付款也要通知：要退款）
+  if (outcome === 'credited' || outcome === 'already_paid') {
+    const who = await db.one('SELECT nickname FROM members WHERE line_user_id = ?', s.line_user_id);
+    await ownerNotify.alert({ kind: 'paid', target: s.statement_id, ref: tradeNo,
+      title: `${s.statement_id} 已收到 ${ntd(trade.amount_twd)}（信用卡）${outcome === 'already_paid' ? '⚠️ 重複付款，要退款' : ''}`,
+      body: `${(who && who.nickname) || '客人'} 用綠界刷卡付款` });
   }
   return '1|OK';
 }

@@ -24,6 +24,7 @@
  */
 const db = require('../lib/db');
 const storage = require('../lib/storage');
+const ownerNotify = require('../lib/owner-notify');
 const auth = require('../lib/auth');
 const audit = require('../lib/audit');
 const notify = require('../lib/notify');
@@ -38,7 +39,7 @@ const checkoutPrefs = require('../lib/checkout-prefs');
 const { bget, bpost, err, num } = require('./buyer');
 const { shipOrder } = require('./orders');
 
-const MERGEABLE = [STATUS.QUOTED, STATUS.ARRIVED];
+const MERGEABLE = [STATUS.QUOTED, STATUS.BOUGHT, STATUS.ARRIVED];
 const MAX_MERGE = 10;
 const KIND_ZH = { merge: '併單', split: '拆單' };
 const STATUS_ZH = { pending: '審核中', approved: '已核准', rejected: '未核准', cancelled: '已取消' };
@@ -109,7 +110,8 @@ async function checkSplit(user, orderId, itemIds) {
   if (o.ship_group_id) throw err('ALREADY_GROUPED', `${o.order_id} 已經在出貨單 ${o.ship_group_id} 裡了`, 409);
   if (o.status !== STATUS.QUOTED) {
     throw err('NOT_SPLITTABLE', o.status === STATUS.ARRIVED
-      ? '這張訂單已經全部到貨，不用拆，直接等出貨就好' : `這張訂單是「${o.status}」，不能拆單`, 409);
+      ? '這張訂單已經全部到貨，不用拆，直接等出貨就好'
+      : o.status === STATUS.BOUGHT ? '這張訂單的商品都買到了，回台後會一起寄，不用拆' : `這張訂單是「${o.status}」，不能拆單`, 409);
   }
   const items = await db.all('SELECT * FROM order_items WHERE order_id = ? ORDER BY item_id', o.order_id);
   const arrived = items.filter((i) => i.item_status === '已到貨');
@@ -196,6 +198,10 @@ bpost('/api/v1/ship-requests/create', async ({ me, body }) => {
   }
   await audit.record({ actor: me.line_user_id, action: 'ship_request.create', target: id,
     detail: { kind, order_ids: orderIds, item_ids: itemIds, pickup: pickup ? pickup.type : null }, result: 'ok' });
+  // 2026-12-21（第 3 輪 A）：通知店主審核
+  await ownerNotify.alert({ kind: 'ship_request', target: id, ref: id,
+    title: kind === 'merge' ? `${me.nickname || '客人'} 申請併單 ${orderIds.length} 張` : `${me.nickname || '客人'} 申請拆單先寄（${orderIds[0]}）`,
+    body: `訂單：${orderIds.join('、')}${note ? `\n備註：${note}` : ''}` });
   return ok(await requestShape(await db.one('SELECT * FROM ship_requests WHERE request_id = ?', id)));
 });
 
