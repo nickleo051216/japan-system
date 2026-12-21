@@ -587,10 +587,33 @@ function startLive(r) {
   if (!r.live) { live.handler = null; live.stamp = null; return; }
   live.timer = setInterval(() => refreshNow(false), LIVE_MS);
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshNow(false); });
+/**
+ * 2026-12-21 周小姐「開著一個多小時，整個系統圖片都不見了」：
+ *   - 照片是有效期的簽名網址（後端改成 12 小時），頁面開太久網址會過期。
+ *   - 回到前景時：自動更新的頁照舊重抓；其他頁距離上次畫面超過 10 分鐘也靜靜重畫一次（拿新網址）。
+ *   - 簽名照片載入失敗：重抓這一頁一次。同一張圖只重試一次、整個後台 5 分鐘內最多因為破圖重抓一次，不會無限迴圈。
+ */
+const STALE_MS = 10 * 60_000;
+let lastRender = Date.now();
+let lastImgRetry = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (live.path) { refreshNow(false); return; }
+  if (Date.now() - lastRender > STALE_MS && !userBusy()) route({ silent: true }).catch(() => {});
+});
+document.addEventListener('error', (e) => {
+  const img = e.target;
+  if (!img || img.tagName !== 'IMG' || img.dataset.retried) return;
+  if (!/\/object\/sign\//.test(img.currentSrc || img.src || '')) return;   // 只管有效期的簽名網址
+  img.dataset.retried = '1';
+  if (Date.now() - lastImgRetry < 5 * 60_000 || userBusy()) return;
+  lastImgRetry = Date.now();
+  setTimeout(() => { if (live.path) refreshNow(true); else route({ silent: true }).catch(() => {}); }, 300);
+}, true);
 
 async function route(opts = {}) {
   if (!session.member) return;
+  lastRender = Date.now();
   // 換頁時把上一頁開著的視窗收掉 —— 不然它會蓋在新頁面上，按什麼都沒反應。（自動更新不收）
   if (!opts.silent) closeModal();
   const { path, query } = parseHash();

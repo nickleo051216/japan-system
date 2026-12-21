@@ -67,7 +67,10 @@ async function verifyIdToken(token) {
     throw err('INTERNAL', '系統忙碌中，稍後再試', 503);
   }
   if (!res.ok || !json || !json.sub) {
-    console.warn('[liff] ID Token 被 LINE 拒絕：', (json && json.error_description) || res.status);
+    const why = (json && json.error_description) || String(res.status);
+    console.warn('[liff] ID Token 被 LINE 拒絕：', why);
+    // 2026-12-21：過期另外給 code，前台看到 TOKEN_EXPIRED 就重新取 ID Token（liff.login／重新整理），不用叫客人重開。
+    if (/expired/i.test(why)) throw err('TOKEN_EXPIRED', '登入逾時，請重新整理頁面', 401);
     throw err('UNAUTHENTICATED', '登入已失效，請重新開啟', 401);
   }
   cachePut(hash, json);

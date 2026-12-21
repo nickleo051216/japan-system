@@ -671,12 +671,12 @@ const login = async (id) =>
     const up1 = (await BI(owner, { send_id: bc.send_id, data: jpgData })).json.data;
     const bcKeys = () => [...storageMock.objects.keys()].filter((k) => k.startsWith(`broadcast/${bc.send_id}-`));
     check('照片存進私有空間的 broadcast/ 資料夾', bcKeys().length === 1 && storageMock.objects.get(bcKeys()[0]).toString() === 'fake-broadcast-jpeg', bcKeys());
-    check('回傳的是簽名網址，不是存放路徑', /\/object\/sign\/cart-images\/broadcast\/.+token=t900/.test(up1.image_url || ''), up1.image_url);
+    check('回傳的是簽名網址，不是存放路徑', /\/object\/sign\/cart-images\/broadcast\/.+token=t43200/.test(up1.image_url || ''), up1.image_url);
     const homeBc = (await B('GET', '/api/v1/home/summary')).json.data.broadcast.find((x) => x.send_id === bc.send_id);
-    check('客人首頁的喊單照片是 15 分鐘簽名網址（前台過期會重抓）',
-      /token=t900/.test(homeBc?.image_url || '') && !/^storage:/.test(homeBc.image_url), homeBc?.image_url);
+    check('客人首頁的喊單照片是 12 小時簽名網址（前台過期會重抓）',
+      /token=t43200/.test(homeBc?.image_url || '') && !/^storage:/.test(homeBc.image_url), homeBc?.image_url);
     const adminBc = (await api('GET', '/api/v1/broadcast/admin-list', { token: owner })).json.data.broadcasts.find((x) => x.send_id === bc.send_id);
-    check('後台喊單列表的縮圖也是簽名網址', /token=t900/.test(adminBc?.image_url || ''), adminBc?.image_url);
+    check('後台喊單列表的縮圖也是簽名網址', /token=t43200/.test(adminBc?.image_url || ''), adminBc?.image_url);
     await BI(owner, { send_id: bc.send_id, data: jpgData });
     check('更換照片 → 用新檔名（客人不會看到快取的舊照片）', bcKeys().length === 2);
     const imgLogs = (await api('GET', '/api/v1/audit/list?limit=50', { token: owner })).json.data.filter((l) => l.action === 'broadcast.image');
@@ -707,7 +707,7 @@ const login = async (id) =>
     await BI2({ send_id: sz.send_id, data: pic('p3'), mode: 'append' });
     const four = (await BI2({ send_id: sz.send_id, data: pic('p4'), mode: 'append' })).json.data;
     check('一張一張加到 4 張，第 1 張是封面（image_url）', four.images.length === 4 && four.image_url === four.images[0]
-      && four.images.every((u) => /token=t900/.test(u)), four.images);
+      && four.images.every((u) => /token=t43200/.test(u)), four.images);
     check('超過 4 張 → TOO_MANY_IMAGES', (await BI2({ send_id: sz.send_id, data: pic('p5'), mode: 'append' })).json.error?.code === 'TOO_MANY_IMAGES');
     const rm = (await api('POST', '/api/v1/broadcast/image/remove', { token: owner, body: { send_id: sz.send_id, index: 0 } })).json.data;
     check('拿掉第 1 張 → 剩 3 張，原本的第 2 張變封面', rm.images.length === 3 && rm.image_url === rm.images[0] && rm.images[0] === four.images[1], rm.images);
@@ -715,7 +715,7 @@ const login = async (id) =>
     check('小幫手不能改照片與尺寸', (await api('POST', '/api/v1/broadcast/sizes', { token: helper, body: { send_id: sz.send_id, sizes: '80' } })).status === 403);
     const hb = (await B('GET', '/api/v1/home/summary')).json.data.broadcast.find((x) => x.send_id === sz.send_id);
     check('客人首頁：上架時間、3 張簽名照片、尺寸選項', !!hb && !!hb.listed_at && hb.images.length === 3
-      && hb.images.every((u) => /token=t900/.test(u)) && JSON.stringify(hb.sizes) === '["90","100","110"]', hb);
+      && hb.images.every((u) => /token=t43200/.test(u)) && JSON.stringify(hb.sizes) === '["90","100","110"]', hb);
     const plain = (await B('GET', '/api/v1/home/summary')).json.data.broadcast.find((x) => x.send_id === 'BC-SEED-002');
     check('沒尺寸的喊單 sizes = null、沒照片 images = []', plain.sizes === null && Array.isArray(plain.images), plain);
     const SH = (body) => B('POST', '/api/v1/broadcast/shout', { body: { send_id: sz.send_id, ...body } });
@@ -760,7 +760,7 @@ const login = async (id) =>
     check('勾「公開到許願牆」→ 等店主審核，不會直接上牆', pw.wall_status === 'pending' && pw.votes === 0, pw);
     const wishKey = `wish/${pw.wish_id}.jpg`;
     check('照片許願的圖有存下來（以前只存檔名）', storageMock.objects.get(wishKey)?.toString() === 'fake-wish-jpeg', [...storageMock.objects.keys()]);
-    check('回給客人的是簽名網址', /\/object\/sign\/cart-images\/wish\/.+token=t900/.test(pw.picture || ''), pw.picture);
+    check('回給客人的是簽名網址', /\/object\/sign\/cart-images\/wish\/.+token=t43200/.test(pw.picture || ''), pw.picture);
     const pv = (await B('POST', '/api/v1/wishes/create', { body: { src: 'text', item_name: '私人許願 不公開' } })).json.data;
     check('沒勾公開 → 只有自己看得到（private）', pv.wall_status === 'private');
     const board = async (who = B2, sort = '') => (await who('GET', '/api/v1/wishes/board' + (sort ? `?sort=${sort}` : ''))).json.data;
@@ -778,7 +778,7 @@ const login = async (id) =>
     const onWall = (await board()).find((x) => x.wish_id === pw.wish_id);
     check('其他客人在許願牆看得到：品名、照片、想要人數', !!onWall && onWall.item_name === '阿卡將 限定口水巾'
       && onWall.wants === 1 && onWall.votes === 0 && onWall.voted === false && onWall.mine === false
-      && /token=t900/.test(onWall.picture || ''), onWall);
+      && /token=t43200/.test(onWall.picture || ''), onWall);
     check('許願牆看不到是誰許的（沒有會員編號、暱稱、備註）',
       !['line_user_id', 'nickname', 'member_no', 'note'].some((k) => k in onWall) && !JSON.stringify(onWall).includes('U_buyer1'), onWall);
     check('許願的人自己看是 mine=true', (await board(B)).find((x) => x.wish_id === pw.wish_id)?.mine === true);
@@ -796,7 +796,7 @@ const login = async (id) =>
     check('許願牆顯示我按過了、想要 3 人', mineView.voted === true && mineView.wants === 3, mineView);
     const hot = (await api('GET', '/api/v1/wishes/admin-list?wall=public', { token: owner })).json.data;
     check('後台許願依想要人數排，第一筆是 2 票的', hot[0]?.wish_id === pw.wish_id && hot[0].votes === 2, hot.map((x) => [x.wish_id, x.votes]));
-    check('後台縮圖也是簽名網址', /token=t900/.test(hot[0]?.picture || ''), hot[0]?.picture);
+    check('後台縮圖也是簽名網址', /token=t43200/.test(hot[0]?.picture || ''), hot[0]?.picture);
     check('後台「待上牆」分頁只列等審核的',
       (await api('GET', '/api/v1/wishes/admin-list?wall=pending', { token: owner })).json.data.every((x) => x.wall_status === 'pending'));
     check('客人自己的許願清單也看得到票數', (await B('GET', '/api/v1/wishes/list')).json.data.find((x) => x.wish_id === pw.wish_id)?.votes === 2);
@@ -825,7 +825,7 @@ const login = async (id) =>
     const tb = (await TB(owner, { jpy_taxed: 1639, quantity: 3, deadline_at: new Date(Date.now() + 2 * 3600_000).toISOString() })).json.data;
     check('一鍵轉成喊單：品名沿用許願、售價查表 600、歸入目前團',
       tb.broadcast.name === '阿卡將 限定口水巾' && tb.broadcast.price_twd === 600 && tb.broadcast.batch === 'T-SMOKE-01', tb);
-    check('喊單沿用許願的照片（簽名網址）', /\/cart-images\/wish\/.+token=t900/.test(tb.broadcast.image_url || ''), tb.broadcast.image_url);
+    check('喊單沿用許願的照片（簽名網址）', /\/cart-images\/wish\/.+token=t43200/.test(tb.broadcast.image_url || ''), tb.broadcast.image_url);
     check('通知想要的 3 個人（許願的人＋2 個 +1）', tb.notified === 3, tb);
     check('同一則許願不能轉兩次 → 409 ALREADY_BROADCAST',
       (await TB(owner, { jpy_taxed: 1639, quantity: 3 })).json.error?.code === 'ALREADY_BROADCAST');
@@ -1839,9 +1839,9 @@ const login = async (id) =>
       storageMock.objects.has('cart/U_buyer1/ocr_temp_abcd1234_202609231100001.jpg'), [...storageMock.objects.keys()]);
     check('上傳時帶的是伺服器端的 service key',
       storageMock.requests.some((r) => r.url.includes('/object/cart-images/') && r.apikey === 'smoke-supabase-secret'));
-    check('客人拿到的是短效簽名網址（15 分鐘），不是永久連結',
+    check('客人拿到的是有效期的簽名網址（2026-12-21 起 12 小時），不是永久連結',
       typeof shot.image_url === 'string' && shot.image_url.startsWith(STORAGE_MOCK_URL + '/storage/v1/object/sign/')
-      && storageMock.lastExpiresIn === 900, shot.image_url);
+      && storageMock.lastExpiresIn === 43200, shot.image_url);
     check('回應裡不含 service key', !JSON.stringify(shot).includes('smoke-supabase-secret'));
 
     const before = (await B('GET', '/api/v1/cart/list')).json.data.length;
@@ -3298,6 +3298,55 @@ const login = async (id) =>
       const list = (await api('GET', '/api/v1/orders/list?' + unpaidTodo.link.split('?')[1], { token: owner })).json.data;
       check('「N 張訂單待收款」的 N 跟點進去的筆數一樣', list.length === n, [n, list.length]);
     }
+    }
+
+    {
+    section('2026-12-21 急件：圖片 12 小時、買家訂單有照片、LIFF 一律買家形狀、TOKEN_EXPIRED');
+    const sqlu = async (q, args = []) => {
+      const { Client } = require('pg');
+      const c = new Client({ connectionString: databaseUrl }); await c.connect();
+      try { return (await c.query(q, args)).rows; } finally { await c.end(); }
+    };
+    const ttl = (u) => Number((/[?&]token=t(\d+)/.exec(String(u || '')) || [])[1] || 0);
+    const REF = (await sqlu("SELECT image_url FROM cart_items WHERE image_url LIKE 'storage:%' ORDER BY created_at DESC LIMIT 1"))[0]?.image_url;
+    check('（前置）有一張拍照下單的照片', !!REF, REF);
+    const mine = (await B('GET', '/api/v1/orders/list')).json.data;
+    const o0 = mine.find((o) => o.items.length);
+    await sqlu('UPDATE order_items SET sku = NULL, source_image_url = $1 WHERE item_id = $2', [REF, o0.items[0].item_id]);
+    const bl = (await B('GET', '/api/v1/orders/list')).json.data.find((o) => o.order_id === o0.order_id);
+    const bi = bl.items.find((i) => i.item_id === o0.items[0].item_id);
+    check('買家 /orders/list 的 items 有 image_url（https 簽名網址、效期 ≥ 12 小時）', /^https?:\/\//.test(bi.image_url || '') && ttl(bi.image_url) >= 43200, bi);
+    const bd = (await B('GET', `/api/v1/orders/detail?order_id=${o0.order_id}`)).json.data;
+    check('買家 /orders/detail 的 items 也有簽名 image_url', ttl(bd.items.find((i) => i.item_id === o0.items[0].item_id).image_url) >= 43200, bd.items);
+    check('每一個買家品項都有 image_url 欄位（沒照片是 null）', bl.items.every((i) => 'image_url' in i));
+    const ad = (await api('GET', `/api/v1/orders/detail?order_id=${o0.order_id}`, { token: owner })).json.data;
+    check('後台明細的照片也是 12 小時', ttl(ad.items.find((i) => i.item_id === o0.items[0].item_id).image_url) >= 43200, ad.items[0]);
+    // 給 n8n 辨識的網址維持短效
+    const pic = 'data:image/jpeg;base64,' + Buffer.from('fake-jpeg-urgent').toString('base64');
+    const ph = (await B('POST', '/api/v1/cart/add-image', { body: { file_name: 'ocr_temp_urgentx1_202612211600001.jpg', data: pic } })).json.data;
+    const jobs = (await api('POST', '/api/v1/ocr/pending', { headers: { 'X-Notify-Token': 'smoke-notify-secret' }, body: { limit: 50 } })).json.data;
+    const job = (jobs.jobs || jobs).find?.((j) => j.cart_id === ph.cart_id);
+    check('給 n8n 的辨識網址維持 15 分鐘', job && ttl(job.image_url) === 900, job);
+    // 店主用自己的 LINE 開 LIFF → 買家形狀、只看自己的單
+    const OL = (m, u, o) => api(m, u, { token: 'mock-idtoken:U_owner:f.Owner.x', ...o });
+    await OL('POST', '/api/v1/me/update', { body: { cvs_brand: '7-11', cvs_store_name: '板橋文化門市', carrier: '/AB12+3C' } });
+    const oc = (await OL('POST', '/api/v1/cart/add-text', { body: { name: '店主自己測試 口水巾', qty: 1, jpy_taxed: 800 } })).json.data;
+    await OL('POST', '/api/v1/cart/confirm', { body: { cart_ids: [oc.cart_id] } });
+    const oo = (await OL('POST', '/api/v1/orders/checkout', { body: { cart_ids: [oc.cart_id], pickup: { type: 'cvs' }, invoice: { type: 'carrier' } } })).json.data;
+    const ol = (await OL('GET', '/api/v1/orders/list')).json.data;
+    check('店主用 LIFF 開「我的訂單」→ 買家形狀（有 status_log、沒有 nickname），只有自己的單',
+      Array.isArray(ol) && ol.length >= 1 && ol.every((o) => 'status_log' in o && !('nickname' in o)) && ol.some((o) => o.order_id === oo.order_id)
+      && !ol.some((o) => o.order_id === o0.order_id), ol.map((o) => o.order_id));
+    const od = await OL('GET', `/api/v1/orders/detail?order_id=${oo.order_id}`);
+    check('店主用 LIFF 看自己的明細 → 買家形狀', od.status === 200 && 'status_log' in od.json.data && !('nickname' in od.json.data) && 'image_url' in od.json.data.items[0], od.json.data);
+    check('店主用 LIFF 看別人的單 → 403（LIFF 一律當買家）', (await OL('GET', `/api/v1/orders/detail?order_id=${o0.order_id}`)).status === 403);
+    const adm = (await api('GET', `/api/v1/orders/detail?order_id=${o0.order_id}`, { token: owner })).json.data;
+    check('同一位店主用後台 session token → 照舊後台形狀', adm && 'nickname' in adm && 'amount_lock' in adm, Object.keys(adm || {}));
+    // ID Token 過期
+    const ex = await api('GET', '/api/v1/cart/list', { token: 'mock-expired:x.y.z' });
+    check('LIFF ID Token 過期 → 401 TOKEN_EXPIRED', ex.status === 401 && ex.json.error?.code === 'TOKEN_EXPIRED', ex.json);
+    const bad = await api('GET', '/api/v1/cart/list', { token: 'mock-garbage:x.y.z' });
+    check('其他壞 token → 401 UNAUTHENTICATED（不是 TOKEN_EXPIRED）', bad.status === 401 && bad.json.error?.code === 'UNAUTHENTICATED', bad.json);
     }
 
     // 「還沒開團」只會發生在全新的資料庫（示範資料一定有團），所以另開一個空的資料庫測。

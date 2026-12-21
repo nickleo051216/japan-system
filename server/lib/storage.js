@@ -59,7 +59,16 @@ async function put(objectPath, buf, contentType) {
  * 其他形式的值（型錄圖、本機 /uploads/…）原樣回傳。簽不出來的回 null ——
  * 圖片顯示不出來不該讓整個購物車 API 失敗。
  */
-async function signMany(refs, expiresIn = 900) {
+/**
+ * 簽名網址的效期（2026-12-21）。以前一律 15 分鐘：後台和 LIFF 頁面開著超過 15 分鐘、
+ * 重新畫面時沿用舊網址就整片破圖（周小姐「整個系統圖片都不見了」）。
+ *   SIGN_TTL      給畫面用：12 小時
+ *   JOB_SIGN_TTL  給 n8n 辨識工作用（模型馬上就去抓）：15 分鐘，外流也很快失效
+ */
+const SIGN_TTL = 12 * 3600;
+const JOB_SIGN_TTL = 15 * 60;
+
+async function signMany(refs, expiresIn = SIGN_TTL) {
   const out = new Map();
   const wanted = [...new Set(refs.filter((r) => typeof r === 'string' && r.startsWith(PREFIX)))];
   for (const r of refs) if (typeof r === 'string' && !r.startsWith(PREFIX)) out.set(r, r);
@@ -88,21 +97,21 @@ async function signMany(refs, expiresIn = 900) {
 }
 
 /** 把一批資料列的某個欄位換成可顯示的網址（原地修改後回傳）。 */
-async function resolve(rows, field) {
+async function resolve(rows, field, expiresIn = SIGN_TTL) {
   const list = Array.isArray(rows) ? rows : [rows];
-  const map = await signMany(list.map((r) => r && r[field]));
+  const map = await signMany(list.map((r) => r && r[field]), expiresIn);
   for (const r of list) if (r && r[field]) r[field] = map.has(r[field]) ? map.get(r[field]) : r[field];
   return rows;
 }
 
 /** 跟 resolve 一樣，但欄位是一串參照（例：喊單的多張照片）。簽不出來的那張直接拿掉。 */
-async function resolveList(rows, field) {
+async function resolveList(rows, field, expiresIn = SIGN_TTL) {
   const list = Array.isArray(rows) ? rows : [rows];
-  const map = await signMany(list.flatMap((r) => (r && Array.isArray(r[field]) ? r[field] : [])));
+  const map = await signMany(list.flatMap((r) => (r && Array.isArray(r[field]) ? r[field] : [])), expiresIn);
   for (const r of list) {
     if (r && Array.isArray(r[field])) r[field] = r[field].map((x) => (map.has(x) ? map.get(x) : x)).filter(Boolean);
   }
   return rows;
 }
 
-module.exports = { configured, put, signMany, resolve, resolveList, PREFIX };
+module.exports = { configured, put, signMany, resolve, resolveList, PREFIX, SIGN_TTL, JOB_SIGN_TTL };
