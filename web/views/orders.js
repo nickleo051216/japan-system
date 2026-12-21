@@ -84,6 +84,8 @@ export async function render(root, ctx) {
       statusTag(o.status),
       o.paid ? h('span', { class: 'tag green' }, '已付款') : h('span', { class: 'tag amber' }, '未付款'),
       session.can('order.read.price') ? h('span', { class: 'tag' }, nt(o.total_twd)) : null,
+      // 2026-12-21（第 3 輪 C）：結帳時價格都可信、自動成立已報價的單 → 標出來方便抽查
+      (o.status_log || []).some((l) => l.reason === '價格已確認，自動報價') ? h('span', { class: 'tag blue', title: '照片／喊單／許願上的價格，結帳時自動報價。開對帳單前都可以修改報價。' }, '🤖 自動報價') : null,
       h('span', { class: 'muted small' }, `${o.nickname}　${dt(o.created_at)}`)));
     // 2026-12-04（024）：寄到哪裡、收件人是誰（客人在前台「收件地址」填的）
     if (o.pickup || o.recipient_name) {

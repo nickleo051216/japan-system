@@ -99,6 +99,7 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 { "cart_id": "C-…", "source": "text|image|broadcast|wish|reorder", "ref": "BC-0913-002 | ocr_temp_… | W-104 | null",
   "name": "Pigeon 奶瓶", "name_ja": "", "jpy_taxed": 1000, "price_twd": 400, "qty": 2,
   "ai_confidence": "high|medium|low", "status": "pending|confirmed",
+  "price_trusted": true, "price_edited_by_buyer": false,
   "note": "", "file_name": null, "image_url": null, "created_at": "…",
   "locked": false, "cancel_status": null, "cancel_note": null }
 ```
@@ -306,6 +307,7 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 - 取貨地址從會員資料帶入（前台不傳地址，避免竄改）
 - v1.8：`pickup`、`invoice`、`note` 沒帶時，用客人的結帳偏好（第 42 項）補。`invoice` 多收 `donate_code`（捐贈碼）、`company`（統編的公司抬頭），訂單的 `invoice` 文字會寫成「捐贈發票 168001」「統編 12345678 好好股份有限公司」。
 - 成立：`status=待確認`、`payment_status=待付款`、品項 `item_status=待採買`、購物車品項移出
+- **v2.5（2026-12-21）自動報價**：每一項都 `price_trusted: true`、而且店家沒關 `shop.auto_quote` → 回應的 `status` 直接是 **`已報價`**（`status_log` 多一筆「待確認 → 已報價」，原因「價格已確認，自動報價」），運費照取貨方式和免運門檻算好，客人會收到一則報價 LINE（`quoted`）。前台看到 `已報價` 可以顯示「訂單成立，可以現在結帳」。任何一項不可信 → 照舊 `待確認`。
 - **同一 Idempotency-Key 重送只成立一張**
 
 ### 21. `POST /orders/split-request`
@@ -482,6 +484,7 @@ BASE=https://<部署網址>/api/v1 node scripts/buyer-contract.test.js
 | 3 | `GET /statements/list` 的 `unbilled`、提前結帳（41）、自動結算都算進「已購買」的單 | 24、41 |
 | 4 | 出貨申請併單（30）：「已購買」的單也可以併；拆單（30）：「已購買」回 `409 NOT_SPLITTABLE`「商品都買到了，回台後會一起寄，不用拆」 | 30 |
 
+| 6 | **照片／喊單上有價格就自動報價**：CartItem 多 `price_trusted`（可不可以直接當報價）、`price_edited_by_buyer`（客人自己改過價格）；`/home/summary` 的 `shop.auto_quote`（店家開關，預設 `true`）；結帳回應的 `status` 可能直接是 `已報價`。可信：喊單、許願報價；拍照下單 AI 信心 high／medium，或客人改過價格。客人打字的文字單不算。客人改價格**不再**把 `ai_confidence` 改成 high | 3、4、8、18 |
 | 5 | **拿掉「我已收到」按鈕**：已出貨 → 已送達改成店家標記，或出貨滿 N 天（預設 7）自動結案。`POST /orders/received` 保留但前台已不使用。已送達不推 LINE | 22 |
 
 前台要做：訂單狀態標籤、篩選、進度條加上「已購買」（建議文案：「已在日本買到，等回台灣」）；拿掉「我已收到」按鈕（已出貨的單可以寫「物流送達後會自動完成」）。沒有新端點、沒有新欄位。

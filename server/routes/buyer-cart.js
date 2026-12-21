@@ -167,13 +167,17 @@ bpost('/api/v1/cart/update', async ({ me, body }) => {
     : num(row.jpy_taxed);
   if (jpy !== null && (!Number.isFinite(jpy) || jpy <= 0)) throw err('BAD_QTY', '日幣金額不正確');
   const qty = body.qty !== undefined ? qtyOf(body.qty) : row.qty;
-  // 客人親手改過的品項，就不再是 AI 猜的了 —— 信心提到 high、狀態直接確認。
+  // 客人親手改過的品項，狀態直接確認。
+  // 2026-12-21（第 3 輪 C，028）：客人改了價格 → 記 price_edited_by_buyer，AI 的信心度保留原樣（後台抽查看得到）。
+  // 028 還沒跑：照舊把信心提到 high（AI 不會再覆蓋、自動報價也當可信）。
+  const has028 = await schema.hasColumn('cart_items', 'price_edited_by_buyer');
+  const priceEdited = body.jpy_taxed !== undefined && num(row.jpy_taxed) !== jpy;
   await db.run(
     `UPDATE cart_items SET name = ?, jpy_taxed = ?, price_twd = ?, qty = ?, note = ?,
-                           ai_confidence = 'high', status = 'confirmed'
+                           ${has028 ? 'price_edited_by_buyer = price_edited_by_buyer OR ?' : "ai_confidence = 'high'"}, status = 'confirmed'
       WHERE cart_id = ?`,
     name, jpy, await price.twdOf(jpy), qty,
-    body.note !== undefined ? body.note : row.note, row.cart_id);
+    body.note !== undefined ? body.note : row.note, ...(has028 ? [priceEdited] : []), row.cart_id);
   return ok(cartShape(await db.one('SELECT * FROM cart_items WHERE cart_id = ?', row.cart_id)));
 });
 

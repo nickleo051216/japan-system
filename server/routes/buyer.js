@@ -73,8 +73,23 @@ const OCR_MESSAGE = {
 function ocrMessage(r, st) {
   if (st === 'pending' || st === 'failed') return OCR_MESSAGE[st];
   if (st === 'done' && r.price_twd === null) return '價格沒認出來，請自己填，或等店家報價';
-  if (st === 'done' && r.ai_confidence !== 'high') return 'AI 自動填的，有錯請直接改';
+  if (st === 'done' && r.ai_confidence !== 'high' && !r.price_edited_by_buyer) return 'AI 自動填的，有錯請直接改';
   return null;
+}
+
+/**
+ * 這個價格可不可以直接當報價（2026-12-21 第 3 輪追加 C）。購物車的 price_trusted 和結帳的自動報價都用這一支，
+ * 前後台講法才會一樣。
+ *   - 一定要有台幣價格（price_twd > 0）
+ *   - 喊單（店主上架的價）、許願（店主報的價）→ 可信
+ *   - 拍照下單：AI 信心 high／medium，或客人自己改過價格（price_edited_by_buyer）→ 可信；AI 信心 low → 不可信
+ *   - 其他（客人自己打字的文字單、小幫手補登）→ 不可信，等店主報價
+ */
+function priceTrusted(r) {
+  if (!(num(r.price_twd) > 0)) return false;
+  if (r.source === 'broadcast' || r.source === 'wish') return true;
+  if (r.source === 'image') return ['high', 'medium'].includes(r.ai_confidence) || !!r.price_edited_by_buyer;
+  return false;
 }
 
 const cartShape = (r) => ({
@@ -82,6 +97,8 @@ const cartShape = (r) => ({
   name: r.source === 'image' && looksLikeFile(r.name) ? PHOTO_ORDER_NAME : r.name, name_ja: r.name_ja || '',
   jpy_taxed: num(r.jpy_taxed), price_twd: num(r.price_twd), qty: r.qty,
   ai_confidence: r.ai_confidence, status: r.status,
+  // 2026-12-21（第 3 輪 C）：價格可信 → 結帳時（店主開著自動報價）直接成立「已報價」
+  price_trusted: priceTrusted(r), price_edited_by_buyer: !!r.price_edited_by_buyer,
   note: r.note || '', file_name: r.file_name || null, image_url: r.image_url || null,
   size: r.size || null,   // v1.6：喊單選的尺寸
   created_at: r.created_at,
@@ -303,6 +320,8 @@ bget('/api/v1/home/summary', async ({ me }) => {
       ship_free: shipfee.freeFromSettings(s),
       // 首頁團卡：true＝一律顯示、false＝一律隱藏、null＝自動（有開團才顯示，前台自己判斷）。v1.5.2
       show_trip_card: s.show_trip_card === 'show' ? true : s.show_trip_card === 'hide' ? false : null,
+      // 2026-12-21（第 3 輪 C）：照片／喊單上有價格就自動報價（店主可以在後台關掉）。預設開。
+      auto_quote: s.auto_quote !== 'off',
     },
     batch: batch ? {
       batch: batch.batch, name: batch.name, region: batch.region, close_at: batch.close_at,
@@ -327,4 +346,4 @@ bget('/api/v1/home/summary', async ({ me }) => {
   });
 });
 
-module.exports = { OCR_MAX_ATTEMPTS, PHOTO_ORDER_NAME, ocrState, looksLikeFile, cartShape, orderShape, memberShape, statementShape, bget, bpost, err, num, int };
+module.exports = { OCR_MAX_ATTEMPTS, PHOTO_ORDER_NAME, priceTrusted, ocrState, looksLikeFile, cartShape, orderShape, memberShape, statementShape, bget, bpost, err, num, int };

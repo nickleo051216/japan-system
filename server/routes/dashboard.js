@@ -24,16 +24,6 @@ const OWNER_NOTIF_LINK = {
 // 第 3 輪 A：新訂單、付款、回報匯款、AI 認不出來、出貨申請（server/lib/owner-notify.js）
 const ownerNotifLink = (kind, target) => OWNER_NOTIF_LINK[kind] || require('../lib/owner-notify').linkOf(kind, target) || '#/board?f=issue';
 
-/**
- * 店主通知（notifications.audience = owner）點了要去哪裡（2026-12-21 周小姐回報：一律到採買清單「全部」）。
- * 目的地都要是真的認得的參數：board 的 f 見 web/views/board.js FILTERS。
- */
-const OWNER_NOTIF_LINK = {
-  cart_cancel: '#/board?f=cancel',
-  out_of_stock: '#/board?f=issue',
-  partial: '#/board?f=issue',
-};
-const ownerNotifLink = (kind) => OWNER_NOTIF_LINK[kind] || '#/board?f=issue';
 
 // F-22 營運儀表板
 get('/api/v1/dashboard/summary', async ({ actor, query }) => {
@@ -370,6 +360,10 @@ const SHOP_FIELDS = [
   { key: 'show_trip_card',        label: '客人首頁的團卡',   type: 'choice',
     options: [['', '自動（有開團才顯示）'], ['show', '一律顯示'], ['hide', '一律隱藏']],
     hint: '客人 LINE 首頁上方那張「這一團」卡片要不要出現' },
+  // 2026-12-21（第 3 輪 C）：照片／喊單上有價格就自動報價
+  { key: 'auto_quote',            label: '自動報價',         type: 'choice',
+    options: [['', '開（照片上有價格、喊單、許願報價的單，結帳時直接成立「已報價」）'], ['off', '關（每一張單都等店主報價）']],
+    hint: 'AI 信心低、或有任何一項沒有價格的單，還是會等你報價。自動報價的單在開對帳單前都可以「修改報價」。' },
   // 2026-12-21（第 3 輪 A）：哪些事要推 LINE 給店主。沒勾的只寫進後台通知。缺貨、部分買到、取消申請一直會推。
   { key: 'owner_notify_kinds',    label: '要推 LINE 給店主的通知', type: 'multi',
     options: require('../lib/owner-notify').KINDS,

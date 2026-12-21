@@ -15,6 +15,10 @@
 -- 店主要推哪些種類存在 settings.owner_notify_kinds（JSON 陣列），自動結案天數存 settings.auto_deliver_days，
 -- 都是 settings 表的一列，不用改 schema。
 --
+-- 第 3 輪追加 C「照片有價格就自動報價」：cart_items 多 price_edited_by_buyer（客人自己改過價格）。
+-- 以前客人一改就把 ai_confidence 提到 high，AI 原本的信心度就不見了；現在信心度保留，另外記這個旗標。
+-- 店主的自動報價開關存 settings.auto_quote（'off' = 關），不用改 schema。
+--
 -- 可以重跑：constraint 先拿掉再加、規則用 on conflict do nothing、index 用 if not exists。
 -- 沒跑之前：後端偵測不到「已報價 → 已購買」這條規則，就照舊直接轉成已到貨；
 --           店主通知照樣寫進後台站內通知，只是推不了 LINE（kind 不被接受，只記 log）。
@@ -38,3 +42,4 @@ alter table notification_outbox add constraint notification_outbox_kind_check
 create unique index if not exists notif_outbox_owner_alert_uq
   on notification_outbox (kind, (payload->>'ref')) where kind = 'owner_alert';
 
+alter table cart_items add column if not exists price_edited_by_buyer boolean not null default false;

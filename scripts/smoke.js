@@ -3253,7 +3253,7 @@ const login = async (id) =>
     const on1 = await mk('R3A 新訂單通知 圍兜');
     const n1 = await notes('new_order', on1.order_id);
     const al1 = (await alerts('new_order')).filter((x) => x.payload.target === on1.order_id);
-    check('新訂單成立 → 後台通知「〇〇 下了新訂單 HB…，N 件，NT$X」', n1.length === 1 && n1[0].title.includes(on1.order_id) && /下了新訂單/.test(n1[0].title) && /1 件，NT\$[\d,]+$/.test(n1[0].title), n1);
+    check('新訂單成立 → 後台通知「〇〇 下了新訂單 HB…，N 件，待報價」（文字單不自動報價）', n1.length === 1 && n1[0].title.includes(on1.order_id) && /下了新訂單/.test(n1[0].title) && /1 件，待報價$/.test(n1[0].title), n1);
     const tq = (await B('POST', '/api/v1/cart/add-text', { body: { name: 'R3A 沒有價錢的文字單', qty: 2 } })).json.data;
     await B('POST', '/api/v1/cart/confirm', { body: { cart_ids: [tq.cart_id] } });
     const oq = (await B('POST', '/api/v1/orders/checkout', { body: { cart_ids: [tq.cart_id], pickup: { type: 'cvs' }, invoice: { type: 'carrier' } } })).json.data;
@@ -3340,6 +3340,60 @@ const login = async (id) =>
     await buyAll('R3B 舊前台 我已收到'); await MA({ order_ids: [o9.order_id] }); await ship(o9.order_id);
     const rc = await B('POST', '/api/v1/orders/received', { body: { order_id: o9.order_id } });
     check('買家 POST /orders/received 保留：舊版前台按了照樣變已送達', rc.status === 200 && rc.json.data.status === '已送達', rc.json);
+
+    section('2026-12-21 第 3 輪追加 C：照片／喊單上有價格就自動報價');
+    await api('POST', '/api/v1/members/reset-drops', { token: owner, body: { line_user_id: 'U_buyer1' } });
+    const MKC = { headers: { 'X-Notify-Token': 'smoke-notify-secret' } };
+    const co = async (cartIds) => (await B('POST', '/api/v1/orders/checkout', { body: { cart_ids: cartIds, pickup: { type: 'cvs' }, invoice: { type: 'carrier' } } })).json.data;
+    const shout = async (name, jpy = 1000) => {
+      const bc = (await api('POST', '/api/v1/broadcast/create', { token: owner, body: { name, jpy_taxed: jpy, quantity: 5 } })).json.data;
+      await B('POST', '/api/v1/broadcast/shout', { body: { send_id: bc.send_id, qty: 1 } });
+      return (await B('GET', '/api/v1/cart/list')).json.data.find((c) => c.name === name);
+    };
+    const photo = async (n, conf, twd) => {
+      const p0 = (await B('POST', '/api/v1/cart/add-image', { body: { file_name: `ocr_temp_r3cauto${n}_20261221170000${n}.jpg`, data: 'data:image/jpeg;base64,' + Buffer.from('r3c' + n).toString('base64') } })).json.data;
+      await api('POST', '/api/v1/ocr/result', { ...MKC, body: { cart_id: p0.cart_id, name: `R3C 照片 ${n}`, price_twd: twd, ai_confidence: conf } });
+      return (await B('GET', '/api/v1/cart/list')).json.data.find((c) => c.cart_id === p0.cart_id);
+    };
+    const qhs = (await B('GET', '/api/v1/home/summary')).json.data.shop;
+    check('/home/summary 的 shop.auto_quote 預設 true', qhs.auto_quote === true, qhs.auto_quote);
+    const qc1 = await shout('R3C 喊單 紗布巾');
+    check('購物車：喊單 price_trusted = true', qc1 && qc1.price_trusted === true, qc1);
+    const qo1 = await co([qc1.cart_id]);
+    const qd1 = await detailOf(qo1.order_id);
+    check('全部是可信價格（喊單）→ 結帳直接「已報價」，status_log 原因「價格已確認，自動報價」',
+      qo1.status === '已報價' && qd1.status_log.some((l) => l.from_status === '待確認' && l.to_status === '已報價' && l.reason === '價格已確認，自動報價'), [qo1.status, qd1.status_log]);
+    const qsub1 = qo1.items.reduce((a, i) => a + i.unit_price_twd * i.qty, 0);
+    check('運費照取貨方式自動算（總額 = 商品＋運費）', qo1.ship_fee_twd === (qhs.ship_free && qhs.ship_free.cvs && qsub1 >= qhs.ship_free.cvs ? 0 : qhs.ship_fee.cvs) && qo1.total_twd === qsub1 + qo1.ship_fee_twd, [qo1.ship_fee_twd, qhs.ship_fee, qo1.total_twd, qsub1]);
+    const qqn = await sqlq("SELECT payload FROM notification_outbox WHERE kind = 'quoted' AND order_id = $1", [qo1.order_id]);
+    check('推一則報價通知給客人（只發一次）', qqn.length === 1 && /報價好了/.test(qqn[0].payload.text), qqn);
+    check('店主的新訂單通知寫「已自動報價 NT$X」', /已自動報價 NT\$[\d,]+$/.test((await notes('new_order', qo1.order_id))[0]?.title || ''), await notes('new_order', qo1.order_id));
+    const qrq = await api('POST', '/api/v1/orders/quote', { token: owner, body: { order_id: qo1.order_id, items: qd1.items.map((i) => ({ item_id: i.item_id, unit_price_twd: 999 })) } });
+    check('自動報價的單，開對帳單前店主照樣可以修改報價', qrq.status === 200, qrq.json);
+    check('再推的報價通知不會重複（同一張單同一種只一則）', (await sqlq("SELECT 1 FROM notification_outbox WHERE kind = 'quoted' AND order_id = $1", [qo1.order_id])).length === 1);
+    // 照片：AI 信心 high／medium → 可信；low → 不可信；客人改過價格 → 可信（AI 信心保留）
+    const qph = await photo(1, 'high', 350);
+    check('照片 AI 信心 high、有價格 → price_trusted', qph.price_trusted === true, qph);
+    await B('POST', '/api/v1/cart/confirm', { body: { cart_ids: [qph.cart_id] } });
+    check('照片（信心夠）→ 已報價', (await co([qph.cart_id])).status === '已報價');
+    const qpl = await photo(2, 'low', 280);
+    check('照片 AI 信心 low → price_trusted = false', qpl.price_trusted === false, qpl);
+    await B('POST', '/api/v1/cart/confirm', { body: { cart_ids: [qpl.cart_id] } });
+    check('有一項 AI 信心 low → 整張待確認', (await co([qpl.cart_id])).status === '待確認');
+    const qpe = await photo(3, 'low', 280);
+    const qed = (await B('POST', '/api/v1/cart/update', { body: { cart_id: qpe.cart_id, jpy_taxed: 1200 } })).json.data;
+    check('客人自己改了價格 → price_edited_by_buyer、price_trusted，AI 信心保留 low', qed.price_edited_by_buyer === true && qed.price_trusted === true && qed.ai_confidence === 'low', qed);
+    check('客人改過價格的照片 → 已報價', (await co([qpe.cart_id])).status === '已報價');
+    const qc2 = await shout('R3C 喊單 配 文字單');
+    const qtx = (await B('POST', '/api/v1/cart/add-text', { body: { name: 'R3C 文字單', qty: 1, jpy_taxed: 800 } })).json.data;
+    check('文字單（客人自己打的價格）→ price_trusted = false', qtx.price_trusted === false, qtx);
+    await B('POST', '/api/v1/cart/confirm', { body: { cart_ids: [qtx.cart_id] } });
+    check('喊單＋文字單混在一起 → 整張待確認', (await co([qc2.cart_id, qtx.cart_id])).status === '待確認');
+    check('後台設定可以關掉自動報價', (await SET({ auto_quote: 'off' })).status === 200);
+    check('/home/summary 的 shop.auto_quote 變 false', (await B('GET', '/api/v1/home/summary')).json.data.shop.auto_quote === false);
+    const qc3 = await shout('R3C 關掉自動報價 喊單');
+    check('關掉自動報價 → 喊單也待確認', (await co([qc3.cart_id])).status === '待確認');
+    await SET({ auto_quote: '' });
     }
 
     {
