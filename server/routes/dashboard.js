@@ -24,6 +24,17 @@ const OWNER_NOTIF_LINK = {
 // 第 3 輪 A：新訂單、付款、回報匯款、AI 認不出來、出貨申請（server/lib/owner-notify.js）
 const ownerNotifLink = (kind, target) => OWNER_NOTIF_LINK[kind] || require('../lib/owner-notify').linkOf(kind, target) || '#/board?f=issue';
 
+/**
+ * 店主通知（notifications.audience = owner）點了要去哪裡（2026-12-21 周小姐回報：一律到採買清單「全部」）。
+ * 目的地都要是真的認得的參數：board 的 f 見 web/views/board.js FILTERS。
+ */
+const OWNER_NOTIF_LINK = {
+  cart_cancel: '#/board?f=cancel',
+  out_of_stock: '#/board?f=issue',
+  partial: '#/board?f=issue',
+};
+const ownerNotifLink = (kind) => OWNER_NOTIF_LINK[kind] || '#/board?f=issue';
+
 // F-22 營運儀表板
 get('/api/v1/dashboard/summary', async ({ actor, query }) => {
   auth.requireCap(actor, 'order.read');
