@@ -10,6 +10,7 @@
  * 報價＝order.write（店主與小幫手），對帳＝payment.reconcile（店主）。
  */
 const db = require('../lib/db');
+const orderLock = require('../lib/order-lock');
 const auth = require('../lib/auth');
 const audit = require('../lib/audit');
 const price = require('../lib/price');
@@ -620,6 +621,8 @@ post('/api/v1/orders/quote', async ({ actor, body }) => {
   if (![STATUS.PENDING, STATUS.QUOTED].includes(order.status)) {
     throw err('NOT_EDITABLE', `訂單已是「${order.status}」，不能再改價`, 409);
   }
+  // 2026-12-21：已付款／已開對帳單的訂單金額鎖定
+  orderLock.assertAmountEditable(order);
   const edits = Array.isArray(body.items) ? body.items : [];
   const current = await db.all('SELECT * FROM order_items WHERE order_id = ?', order.order_id);
   const byId = new Map(current.map((i) => [i.item_id, i]));

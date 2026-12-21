@@ -92,7 +92,7 @@ get('/api/v1/dashboard/summary', async ({ actor, query }) => {
   // 取消申請（027）：只有店主能處理，所以只放進店主的「今天要處理」
   if (actor && actor.role === 'owner') {
     try {
-      const cc = Number((await db.one("SELECT count(*) AS n FROM cart_items WHERE cancel_status = 'requested' AND status = 'confirmed'")).n);
+      const cc = Number((await db.one("SELECT count(*) AS n FROM cart_items WHERE cancel_status = 'requested' AND status IN ('confirmed','ordered')")).n);
       if (cc) todo.push({ urgency: 1, kind: 'cart_cancel', title: `${cc} 筆取消申請等你處理`, body: '客人確認過的品項想取消（已在採買清單上）', link: '#/board?f=cancel' });
     } catch { /* 027 還沒跑 */ }
   }
@@ -282,7 +282,7 @@ async function overviewNumbers(batch, batchRow, actor) {
       wish_votes: { n: votes, link: '#/wishes?tab=' + q('牆上') },
       to_ship: { n: Number(o.to_ship), link: '#/packing' },
       payment_info: { n: Number(st.to_check), link: '#/statements?status=' + q('待官方確認') },
-      active_orders: { n: Number(o.active), link: '#/orders?status=' + q('待確認,已報價,已到貨,已出貨') + (batch ? '&batch=' + q(batch) : '') },
+      active_orders: { n: Number(o.active), link: '#/orders?status=' + q('待確認,已報價,已購買,已到貨,已出貨') + (batch ? '&batch=' + q(batch) : '') },
       arriving_7d: { n: arriving, link: '#/orders?status=' + q('已出貨') },
       open_issues: { n: issues, link: '#/board' },
     },

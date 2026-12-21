@@ -62,7 +62,8 @@ const env=(r)=>'ok' in r.json && 'data' in r.json && 'error' in r.json;
   ok('結帳前購物車有待確認品項', cart.some(c=>c.status==='pending'));
   r=await P('/orders/checkout',{cart_ids:cart.map(c=>c.cart_id),pickup:{type:'cvs'},invoice:{type:'carrier'}});
   ok('含未確認品項 → 409 NOT_CONFIRMED', r.json.error?.code==='NOT_CONFIRMED');
-  const conf=cart.filter(c=>c.status==='confirmed').map(c=>c.cart_id);
+  // 2026-12-21：申請取消中的品項不能結帳（前面「申請取消」的喊單）→ 結帳時排除
+  const conf=cart.filter(c=>c.status==='confirmed' && c.cancel_status!=='requested').map(c=>c.cart_id);
   r=await P('/orders/checkout',{cart_ids:conf,pickup:{type:'cvs'},invoice:{type:'tax',tax_id:'123'}});
   ok('統編非 8 碼 → BAD_TAX_ID', r.json.error?.code==='BAD_TAX_ID');
   r=await P('/orders/checkout',{cart_ids:conf,pickup:{type:'cvs'},invoice:{type:'carrier'},note:'低調包裝'},'k-co-1');

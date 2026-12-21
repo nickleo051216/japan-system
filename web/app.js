@@ -199,7 +199,19 @@ function accountSheet() {
   ]);
 }
 
-/** 頁籤：可以左右滑，選中的那一個會自動捲進畫面。 */
+/**
+ * 頁籤：可以左右滑，選中的那一個會自動捲到中間。
+ * 2026-12-21（Nick：電腦上滑鼠滾輪滑不動、看不出右邊還有頁籤）：
+ *   - 滑鼠滾輪（上下）在頁籤列上換成左右捲；捲到底就放行，整頁照常往下滾。觸控板的左右滑維持原樣。
+ *   - 電腦（pointer:fine）兩端有 ‹ › 圓形按鈕（左右還有內容才出現），點一下捲約 70% 寬；兩端加淡出漸層。
+ *     手機不顯示箭頭，維持手指滑。
+ *   - 滑鼠按住拖曳也能捲；拖超過 5px 才算拖曳，放開時不會誤點到頁籤。
+ *   - 系統設定「減少動態效果」時不用 smooth。
+ */
+const reduceMotion = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+let pillsSync = null;   // 視窗大小改變時重新判斷箭頭要不要出現
+window.addEventListener('resize', () => { if (pillsSync) pillsSync(); });
+
 function renderPills(active) {
   const nav = document.getElementById('pills');
   if (!nav) return;
@@ -210,11 +222,76 @@ function renderPills(active) {
     if (!session.can(r.cap)) continue;
     if (r.more && !shownMore) { shownMore = true; track.append(h('span', { class: 'pill-sep', 'aria-hidden': 'true' })); }
     track.append(h('a', { class: 'pill' + (r.path === active ? ' on' : '') + (r.more ? ' more' : ''), href: `#/${r.path}`,
-      'aria-current': r.path === active ? 'page' : null }, r.title));
+      'aria-current': r.path === active ? 'page' : null, draggable: 'false' }, r.title));
   }
-  nav.append(track);
+  const behavior = () => (reduceMotion() ? 'auto' : 'smooth');
+  const step = (dir) => track.scrollBy({ left: dir * Math.max(120, track.clientWidth * 0.7), behavior: behavior() });
+  const left = h('button', { class: 'pill-arrow left', type: 'button', 'aria-label': '往左看更多頁籤', tabindex: '-1', onClick: () => step(-1) }, '‹');
+  const right = h('button', { class: 'pill-arrow right', type: 'button', 'aria-label': '往右看更多頁籤', tabindex: '-1', onClick: () => step(1) }, '›');
+  const wrap = h('div', { class: 'pill-wrap' }, left, track, right);
+  nav.append(wrap);
+
+  const room = () => ({
+    l: track.scrollLeft > 1,
+    r: track.scrollLeft + track.clientWidth < track.scrollWidth - 1,
+  });
+  const sync = () => {
+    const { l, r } = room();
+    wrap.classList.toggle('can-left', l);
+    wrap.classList.toggle('can-right', r);
+  };
+  pillsSync = sync;
+  track.addEventListener('scroll', sync, { passive: true });
+
+  // 滑鼠滾輪：上下滾換成左右捲。只有那個方向還捲得動才攔下來，捲到底就讓整頁照常滾。
+  track.addEventListener('wheel', (e) => {
+    if (e.ctrlKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;   // 觸控板左右滑、縮放：不管
+    const px = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? track.clientWidth : 1);
+    const { l, r } = room();
+    if ((px > 0 && !r) || (px < 0 && !l)) return;
+    e.preventDefault();
+    track.scrollLeft += px;
+  }, { passive: false });
+
+  // 滑鼠按住拖曳（觸控不管，手指本來就能滑）。拖超過 5px 才算拖曳，放開那一下的點擊吃掉。
+  let drag = null;
+  track.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    drag = { x: e.clientX, left: track.scrollLeft, moved: false, id: e.pointerId };
+  });
+  track.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dx = e.clientX - drag.x;
+    if (!drag.moved && Math.abs(dx) > 5) {
+      drag.moved = true;
+      track.classList.add('dragging');
+      try { track.setPointerCapture(e.pointerId); } catch { /* 有些瀏覽器不支援 */ }
+    }
+    if (drag.moved) track.scrollLeft = drag.left - dx;
+  });
+  const endDrag = (e) => {
+    if (!drag || (e && e.pointerId !== drag.id)) return;
+    const moved = drag.moved;
+    drag = null;
+    track.classList.remove('dragging');
+    if (moved) {
+      const eat = (ev) => { ev.preventDefault(); ev.stopPropagation(); };
+      track.addEventListener('click', eat, { capture: true, once: true });
+      setTimeout(() => track.removeEventListener('click', eat, { capture: true }), 0);
+    }
+  };
+  track.addEventListener('pointerup', endDrag);
+  track.addEventListener('pointercancel', endDrag);
+
+  // 目前的頁籤捲到中間（只捲頁籤列，不會讓整頁跟著上下跳）。
   const on = track.querySelector('.pill.on');
-  if (on) requestAnimationFrame(() => on.scrollIntoView({ block: 'nearest', inline: 'center' }));
+  requestAnimationFrame(() => {
+    if (on) {
+      const target = on.offsetLeft - (track.clientWidth - on.offsetWidth) / 2;
+      track.scrollLeft = Math.max(0, Math.min(target, track.scrollWidth - track.clientWidth));
+    }
+    sync();
+  });
 }
 
 export const roleLabel = (r) => ({ owner: '店主', helper: '小幫手', packer: '理貨', buyer: '買家' }[r] || r);

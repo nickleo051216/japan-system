@@ -82,6 +82,12 @@ bpost('/api/v1/orders/checkout', async ({ me, body }) => {
   if (items.some((i) => i.status !== 'confirmed')) {
     throw err('NOT_CONFIRMED', '還有品項尚未確認，請先確認後再送出', 409);
   }
+  // 2026-12-21（正式環境實測）：申請取消、店家還沒處理的品項不能帶進訂單
+  const cancelling = items.filter((i) => i.cancel_status === 'requested');
+  if (cancelling.length) {
+    throw Object.assign(err('CANCEL_PENDING', '有品項正在申請取消，等店家處理後再結帳', 409),
+      { details: { cart_ids: cancelling.map((i) => i.cart_id) } });
+  }
 
   // 取貨地址一律從會員資料帶 —— 前台不傳、也不採信。
   const pickup = pickupType === 'cvs'
