@@ -34,6 +34,8 @@ const ROUTE_CAP = {
   orders: 'order.read', packing: 'shipment.write', labels: 'shipment.write', scan: 'shipment.write', logistics: 'shipment.write',
   catalog: 'order.read', expense: 'procurement.write', members: 'settings.write', settings: 'order.read', payments: 'settings.write',
   audit: 'audit.read',
+  // 2026-12-21（第 4 輪物流）
+  cvs: 'shipment.write', 'cvs-settings': 'settings.write',
 };
 function linkFor(actor, link) {
   if (!link) return null;
