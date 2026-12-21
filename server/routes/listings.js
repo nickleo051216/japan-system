@@ -196,7 +196,7 @@ async function claimListingJobs(n) {
   const rows = [...res.rows].sort((a, b) => new Date(a.created_at) - new Date(b.created_at) || String(a.draft_id).localeCompare(String(b.draft_id)));
   return storage.resolve(rows.map((r) => ({
     kind: 'listing', listing_id: r.draft_id, image_url: r.image_path, created_at: r.created_at, ocr_attempts: r.ocr_attempts,
-  })), 'image_url');
+  })), 'image_url', storage.JOB_SIGN_TTL);
 }
 
 /**

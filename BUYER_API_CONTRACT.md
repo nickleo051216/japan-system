@@ -26,7 +26,7 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 | 狀態 | 用途 | 錯誤碼 |
 |---|---|---|
 | 400 | 輸入格式錯 | `BAD_NAME` `BAD_QTY` `BAD_IMAGE` `BAD_FILE_NAME` `BAD_SRC` `BAD_URL` `BAD_INVOICE` `BAD_TAX_ID` `BAD_PICKUP` `PICKUP_INCOMPLETE` `INVOICE_INCOMPLETE` `BAD_LAST5` `BAD_PAYWAY` `BAD_PHONE` `BAD_CARRIER` `BAD_NICKNAME` `EMPTY_CART` `BAD_JSON` |
-| 401 | 未登入／token 失效 | `UNAUTHENTICATED` |
+| 401 | 未登入／token 失效 | `UNAUTHENTICATED`；LINE ID Token 過期是 `TOKEN_EXPIRED`（v2.4b：前台重新取 ID Token 再打一次，不用叫客人重開） |
 | 403 | 無權限 | `SUSPENDED`（棄單達上限，預設 1 次）`FORBIDDEN` |
 | 404 | 找不到 | `NOT_FOUND` `CART_NOT_FOUND` `ORDER_NOT_FOUND` `STATEMENT_NOT_FOUND` |
 | 409 | 業務規則不允許 | `SOLD_OUT` `DEADLINE_PASSED` `NOT_EDITABLE` `NOT_CONFIRMED` `NOT_QUOTED` `NOT_SPLITTABLE` `ILLEGAL_TRANSITION` `ALREADY_PAID` `NICKNAME_TAKEN` `CART_LOCKED` `NOT_LOCKED` `CANCEL_REJECTED` `OCR_PENDING` `CANCEL_PENDING` |
@@ -115,7 +115,7 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
   "ship_group_id": null, "parent_order_id": null,
   "pickup": "7-11 板橋文化門市", "pickup_addr": "…", "invoice": "手機載具 /AB12+3C", "note": "", "created_at": "…",
   "items": [ { "item_id": "…", "name": "…", "qty": 1, "jpy_taxed": 2519, "unit_price_twd": 890,
-               "item_status": "待採買|採買中|已到貨|缺貨", "source": "text" } ],
+               "item_status": "待採買|採買中|已到貨|缺貨", "source": "text", "image_url": "https://…（簽名網址）|null" } ],
   "status_log": [ { "to_status": "待確認", "ts": "…" } ],
   "shipments": [ { "shipment_id": "…", "carrier": "tcat|cvs711|cvsfami", "tracking_no": "…", "shipped_at": "…", "eta": "…" } ] }
 ```
@@ -496,6 +496,15 @@ BASE=https://<部署網址>/api/v1 node scripts/buyer-contract.test.js
 | 1 | AI 還在辨識的拍照品項不能確認：單件 → `409 OCR_PENDING`；多件 → 跳過，回應多 `skipped` | 7 |
 | 2 | 已經確認、還沒有價錢的拍照品項也會送去 AI 辨識（救回卡在「辨識中」的），辨識結果只填空的欄位（品名還是「拍照下單」、價錢空著），狀態不動 | 4（`ocr_status` 會從 pending 變 done） |
 | 3 | 申請取消中的品項不能結帳 → `409 CANCEL_PENDING`（`details.cart_ids`） | 18 |
+
+## 4.2b v2.4b 急件（2026-12-21，圖片過期、我的訂單照片、LIFF 形狀）
+
+| # | 變更 | 端點 |
+|---|---|---|
+| 1 | 所有照片的簽名網址效期從 15 分鐘改成 **12 小時**（購物車、喊單、許願、訂單）。過期還是會發生（頁面開超過 12 小時），前台載入失敗時重抓一次資料就會拿到新網址 | 3、4、13、19、20、27 |
+| 2 | Order 的 `items[]` 多 `image_url`：型錄照片優先，沒有就用客人拍照下單的照片；簽名網址，沒有照片是 `null` | 19、20 |
+| 3 | 用 LIFF（LINE ID Token）呼叫 `/orders/list`、`/orders/detail` 一律回買家形狀、只看得到自己的單，不看角色（店主用自己的 LINE 開「我的訂單」跟客人一樣） | 19、20 |
+| 4 | LINE ID Token 過期 → `401 TOKEN_EXPIRED`（其他 token 問題還是 `UNAUTHENTICATED`） | 全部 |
 
 ## 4.3 v2.3 第 2 輪（2026-12-20，上傳鎖定＋許願池改版；027）
 

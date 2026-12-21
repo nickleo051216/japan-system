@@ -118,7 +118,8 @@ async function handleApi(req, res) {
       // 不必各自判斷身分是從哪來的。
       actor = await auth.resolve(token);
       if (!actor && token && token.split('.').length === 3) {
-        actor = await liff.fromIdToken(token);
+        // via = 'liff'：買家端進來的（店主用自己的 LINE 開 LIFF 也一樣），同路徑兩種形狀的端點回買家形狀。
+        actor = { ...(await liff.fromIdToken(token)), via: 'liff' };
       }
     } catch (e) {
       // 解析 token 要查資料庫。資料庫不通時，公開路由不該跟著一起 500 ——

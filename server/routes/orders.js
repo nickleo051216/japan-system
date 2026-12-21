@@ -53,12 +53,17 @@ async function procurementCoverage(orderId) {
   };
 }
 
+/** 買家端的請求：buyer 角色，或任何人用 LIFF 的 LINE ID Token 進來（app.js 標 via = 'liff'）。 */
+const asBuyer = (actor) => actor.role === 'buyer' || actor.via === 'liff';
+
 // F-03 訂單查詢 — a buyer only ever sees their own orders.
 get('/api/v1/orders/list', async ({ actor, query }) => {
   // 買家看到的是買家合約的形狀（BUYER_API_CONTRACT §3 Order），後台看到的是
   // 後台的形狀。同一條路徑兩種輸出是刻意的 —— 合約把它列為「既有端點」，
   // 而這裡本來就已經依角色過濾了，再開一支只會多一份權限判斷要維護。
-  if (actor.role === 'buyer') {
+  // 2026-12-21：從 LIFF（LINE ID Token）進來的一律是買家形狀、只看自己的單，不看 role ——
+  // 周小姐是店主，用自己的 LINE 開「我的訂單」以前拿到後台形狀，畫面跟客人不一樣。
+  if (asBuyer(actor)) {
     const rows = await db.all(
       'SELECT * FROM orders WHERE line_user_id = ? ORDER BY created_at DESC, order_id DESC',
       actor.line_user_id);
@@ -91,8 +96,8 @@ get('/api/v1/orders/detail', async ({ actor, query }) => {
     `SELECT o.*, m.nickname, m.display_name FROM orders o JOIN members m ON m.line_user_id = o.line_user_id
       WHERE o.order_id = ?`, query.order_id);
   if (!order) throw err('ORDER_NOT_FOUND', '查無此訂單', 404);
-  if (actor.role === 'buyer' && order.line_user_id !== actor.line_user_id) throw err('FORBIDDEN', '權限不足', 403);
-  if (actor.role === 'buyer') return ok(await buyerShape.orderShape(order));
+  if (asBuyer(actor) && order.line_user_id !== actor.line_user_id) throw err('FORBIDDEN', '權限不足', 403);
+  if (asBuyer(actor)) return ok(await buyerShape.orderShape(order));
   const memberRow = await db.one('SELECT * FROM members WHERE line_user_id = ?', order.line_user_id);
   const data = {
     ...order,
