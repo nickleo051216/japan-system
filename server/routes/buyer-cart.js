@@ -43,6 +43,17 @@ const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 const shapeAll = async (rows) => storage.resolve(rows.map(cartShape), 'image_url');
 const shapeOne = async (row) => (await shapeAll([row]))[0];
 
+// 2026-12-21（QA O11／Y5）：金額要是正整數、有上限；文字欄位有長度上限（以前小數、1e300、200KB 品名會 500 或拖垮資料庫）。
+const MONEY_MAX = 1000000;
+const NAME_MAX = 120;
+const NOTE_MAX = 300;
+function money(v, label) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n <= 0 || n > MONEY_MAX) throw err('BAD_PRICE', `${label}要是 1～${MONEY_MAX.toLocaleString('en-US')} 的整數`);
+  return n;
+}
+const clipText = (v, max) => String(v ?? '').trim().slice(0, max);
+
 const qtyOf = (v, fallback = 1) => {
   if (v === undefined || v === null || v === '') return fallback;
   const n = Number(v);
@@ -69,12 +80,11 @@ bget('/api/v1/cart/list', async ({ me }) => ok(await shapeAll(
 // ---- 5 文字下單 ------------------------------------------------------------
 
 bpost('/api/v1/cart/add-text', async ({ me, body }) => {
-  const name = String(body.name ?? '').trim();
+  const name = clipText(body.name, NAME_MAX);
   if (!name) throw err('BAD_NAME', '品名不能空白');
   const qty = qtyOf(body.qty);
   const jpy = body.jpy_taxed === undefined || body.jpy_taxed === null || body.jpy_taxed === ''
-    ? null : Number(body.jpy_taxed);
-  if (jpy !== null && (!Number.isFinite(jpy) || jpy <= 0)) throw err('BAD_QTY', '日幣金額不正確');
+    ? null : money(body.jpy_taxed, '日幣金額');
   const source = body.source === 'reorder' ? 'reorder' : 'text';
   const cartId = uid('C');
   await db.run(
@@ -82,8 +92,8 @@ bpost('/api/v1/cart/add-text', async ({ me, body }) => {
                              ai_confidence, status, note, created_at)
      VALUES (?,?,?,?,?,?,?,'high','pending',?,?)`,
     cartId, me.line_user_id, source, name, jpy, await price.twdOf(jpy), qty,
-    body.note || null, now());
-  return ok(cartShape(await db.one('SELECT * FROM cart_items WHERE cart_id = ?', cartId)));
+    clipText(body.note, NOTE_MAX) || null, now());
+  return ok(await shapeOne(await db.one('SELECT * FROM cart_items WHERE cart_id = ?', cartId)));
 });
 
 // ---- 6 拍照下單 ------------------------------------------------------------
@@ -159,21 +169,37 @@ bpost('/api/v1/cart/update', async ({ me, body }) => {
     throw err('NOT_EDITABLE', '喊單品項不能修改內容，如不需要請直接移除', 409);
   }
   await assertUnlocked(row);
-  const name = body.name !== undefined ? String(body.name).trim() : row.name;
+  const name = body.name !== undefined ? clipText(body.name, NAME_MAX) : row.name;
   if (!name) throw err('BAD_NAME', '品名不能空白');
-  const jpy = body.jpy_taxed !== undefined
-    ? (body.jpy_taxed === null || body.jpy_taxed === '' ? null : Number(body.jpy_taxed))
-    : num(row.jpy_taxed);
-  if (jpy !== null && (!Number.isFinite(jpy) || jpy <= 0)) throw err('BAD_QTY', '日幣金額不正確');
   const qty = body.qty !== undefined ? qtyOf(body.qty) : row.qty;
-  // 客人親手改過的品項，就不再是 AI 猜的了 —— 信心提到 high、狀態直接確認。
+  const note = body.note !== undefined ? (clipText(body.note, NOTE_MAX) || null) : row.note;
+  // 2026-12-21（QA A3／前台 #33）：價格只在客人真的改價時才動。
+  //   帶 jpy_taxed → 照價目表重算台幣；帶 price_twd（台幣）→ 直接用、日幣清空；兩個都沒帶 → 價格維持原樣
+  //   （以前沒帶 jpy 也會用空的 jpy 重算，AI 讀到台幣價的照片品項，客人一改數量就變 NT$0）。
+  let jpy = num(row.jpy_taxed);
+  let twd = num(row.price_twd);
+  let priceEdited = false;
+  if (body.price_twd !== undefined && body.price_twd !== null && body.price_twd !== '') {
+    twd = money(body.price_twd, '台幣售價');
+    jpy = null;
+    priceEdited = true;
+  } else if (body.jpy_taxed !== undefined) {
+    jpy = body.jpy_taxed === null || body.jpy_taxed === '' ? null : money(body.jpy_taxed, '日幣金額');
+    twd = await price.twdOf(jpy);
+    priceEdited = true;
+  }
+  // 2026-12-21（QA Y6）：AI 還在辨識的照片，只改數量／備註不算「客人確認了內容」—— 不提高信心、不自動確認，
+  // 讓 AI 繼續把品名和價格填進來（確認一樣走 /cart/confirm，辨識中會擋）。客人自己填了價格就算確認。
+  const ocrPending = row.source === 'image' && ocrState(row) === 'pending';
+  const confirmNow = !ocrPending || priceEdited;
+  const has028 = await schema.hasColumn('cart_items', 'price_edited_by_buyer');
   await db.run(
-    `UPDATE cart_items SET name = ?, jpy_taxed = ?, price_twd = ?, qty = ?, note = ?,
-                           ai_confidence = 'high', status = 'confirmed'
+    `UPDATE cart_items SET name = ?, jpy_taxed = ?, price_twd = ?, qty = ?, note = ?
+            ${confirmNow ? ", ai_confidence = 'high', status = 'confirmed'" : ''}
+            ${has028 && priceEdited ? ', price_edited_by_buyer = true' : ''}
       WHERE cart_id = ?`,
-    name, jpy, await price.twdOf(jpy), qty,
-    body.note !== undefined ? body.note : row.note, row.cart_id);
-  return ok(cartShape(await db.one('SELECT * FROM cart_items WHERE cart_id = ?', row.cart_id)));
+    name, jpy, twd, qty, note, row.cart_id);
+  return ok(await shapeOne(await db.one('SELECT * FROM cart_items WHERE cart_id = ?', row.cart_id)));
 });
 
 // ---- 9 改數量 --------------------------------------------------------------
@@ -183,7 +209,7 @@ bpost('/api/v1/cart/set-qty', async ({ me, body }) => {
   await assertUnlocked(row);
   const qty = qtyOf(body.qty);
   const delta = qty - row.qty;
-  if (delta === 0) return ok(cartShape(row));
+  if (delta === 0) return ok(await shapeOne(row));
 
   await db.tx(async () => {
     if (row.source === 'broadcast' && row.ref) {
@@ -197,7 +223,7 @@ bpost('/api/v1/cart/set-qty', async ({ me, body }) => {
     }
     await db.run('UPDATE cart_items SET qty = ? WHERE cart_id = ?', qty, row.cart_id);
   });
-  return ok(cartShape(await db.one('SELECT * FROM cart_items WHERE cart_id = ?', row.cart_id)));
+  return ok(await shapeOne(await db.one('SELECT * FROM cart_items WHERE cart_id = ?', row.cart_id)));
 });
 
 // ---- 10 移除品項 -----------------------------------------------------------
@@ -231,7 +257,7 @@ bpost('/api/v1/cart/cancel-request', async ({ me, body }) => {
     throw Object.assign(new Error('申請取消還沒開通（資料庫還沒更新），請直接聯絡店家'), { code: 'NOT_READY', status: 503 });
   }
   if (row.status !== 'confirmed') throw err('NOT_LOCKED', '這個品項還沒送出，可以直接移除', 409);
-  if (row.cancel_status === 'requested') return ok(cartShape(row));   // 已經在等店主處理
+  if (row.cancel_status === 'requested') return ok(await shapeOne(row));   // 已經在等店主處理
   // liff#27：店主拒絕過就不能再申請（前台 rejected 狀態也不顯示申請鈕）
   if (row.cancel_status === 'rejected') throw err('CANCEL_REJECTED', '店家已決定不取消，有問題請私訊店家', 409);
   const reason = body.reason === undefined || body.reason === null ? null : String(body.reason).trim().slice(0, 200) || null;
@@ -252,7 +278,7 @@ bpost('/api/v1/cart/cancel-request', async ({ me, body }) => {
     await customerNotify.soft({ kind: 'cart_cancel', lineUserId: o.line_user_id,
       payload: { cart_id: row.cart_id, ref: `${row.cart_id}:req:${Date.now()}`, text } });
   }
-  return ok(cartShape(await db.one('SELECT * FROM cart_items WHERE cart_id = ?', row.cart_id)));
+  return ok(await shapeOne(await db.one('SELECT * FROM cart_items WHERE cart_id = ?', row.cart_id)));
 });
 
 // ---- 11 喊單 ---------------------------------------------------------------
@@ -332,8 +358,8 @@ bpost('/api/v1/broadcast/shout', async ({ me, body }) => {
       WHERE source = 'broadcast' AND ref = ? AND status IN ('pending','confirmed','ordered')
         AND created_at <= ?`, sendId, cart.created_at);
   return ok({
-    granted: result.granted, remaining: result.remaining, rank: rank.n,
-    cart_item: cartShape(cart),
+    granted: result.granted, remaining: result.remaining, rank: Number(rank.n),   // 第幾位喊單（前台 #33）
+    cart_item: await shapeOne(cart),
   });
 });
 
@@ -449,12 +475,12 @@ const WISH_IMAGE_EXT = { 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': '
 bpost('/api/v1/wishes/create', async ({ me, body }) => {
   const src = String(body.src ?? '');
   if (!['photo', 'link', 'text'].includes(src)) throw err('BAD_SRC', '請選擇許願方式');
-  let name = String(body.item_name ?? '').trim();
+  let name = clipText(body.item_name, NAME_MAX);   // QA Y5：長度上限
   if (src === 'link') {
-    if (!/^https?:\/\/.+/i.test(String(body.ref_url ?? ''))) {
+    if (!/^https?:\/\/.+/i.test(String(body.ref_url ?? '')) || String(body.ref_url).length > 1000) {
       throw err('BAD_URL', '請貼完整的商品連結（要有 https://）');
     }
-    if (!name) name = String(body.ref_url);
+    if (!name) name = String(body.ref_url).slice(0, NAME_MAX);
   } else if (src === 'text') {
     if (!name) throw err('BAD_NAME', '請描述你想要的商品');
   } else {
@@ -487,7 +513,7 @@ bpost('/api/v1/wishes/create', async ({ me, body }) => {
                            wish_status, picture, file_name, wall_status, wished_at)
      VALUES (?,?,?,?,?,?,'待處理',?,?,?,?)`,
     wishId, me.line_user_id, name, body.ref_url || null,
-    Math.max(1, parseInt(body.quantity, 10) || 1), body.note || null,
+    Math.min(99, Math.max(1, parseInt(body.quantity, 10) || 1)), clipText(body.note, NOTE_MAX) || null,   // QA Y5：數量 1～99、備註有上限
     picture, body.file_name || null, wall, now());
   if (myBudget) await budget.save(wishId, me.line_user_id, myBudget);
   return ok(await oneWish(wishId, me.line_user_id));
@@ -592,10 +618,13 @@ bpost('/api/v1/wishes/to-cart', async ({ me, body }) => {
     qty = Number(body.qty);
     if (!Number.isInteger(qty) || qty < 1 || qty > 99) throw err('BAD_QTY', '數量請填 1～99');
   }
-  // liff#27：同一個許願已經在購物車而且還沒確認 → 合併數量（上限 99），不新增一筆。
-  // 已經確認（鎖定）的不能動，另外新增一筆。
+  // liff#27：同一個許願已經在購物車（還沒結帳）→ 合併數量（上限 99），不新增一筆。
+  // 2026-12-21（QA O5）：許願轉購物車一加進來就是 confirmed（直接送採買），以前只找 pending → 永遠合併不到、每按一次多一筆。
+  // 改成 pending 或 confirmed 都合併（只是多買幾個，採買清單照新數量），申請取消中的不動。
+  const has027 = await schema.hasColumn('cart_items', 'cancel_status');
   const open = await db.one(
-    `SELECT * FROM cart_items WHERE line_user_id = ? AND source = 'wish' AND ref = ? AND status = 'pending'
+    `SELECT * FROM cart_items WHERE line_user_id = ? AND source = 'wish' AND ref = ? AND status IN ('pending','confirmed')
+       ${has027 ? "AND cancel_status IS DISTINCT FROM 'requested'" : ''}
       ORDER BY created_at DESC LIMIT 1`, me.line_user_id, w.wish_id);
   let cartId;
   let merged = false;
@@ -622,7 +651,7 @@ bpost('/api/v1/wishes/to-cart', async ({ me, body }) => {
   });
   return ok({
     wish: await oneWish(w.wish_id, me.line_user_id),
-    cart_item: cartShape(await db.one('SELECT * FROM cart_items WHERE cart_id = ?', cartId)),
+    cart_item: await shapeOne(await db.one('SELECT * FROM cart_items WHERE cart_id = ?', cartId)),
     merged,
   });
 });
@@ -685,7 +714,7 @@ bpost('/api/v1/wishes/decide', async ({ me, body }) => {
   await audit.record({ actor: me.line_user_id, action: 'wish.decide', target: wishId, detail: { accept: body.accept, decision_id: d.decision_id }, result: 'ok' });
   const fresh = await db.one('SELECT * FROM wish_decisions WHERE decision_id = ?', d.decision_id);
   return ok({ wish_id: wishId, my_decision: budget.decisionShape(fresh),
-    cart_item: cartId ? cartShape(await db.one('SELECT * FROM cart_items WHERE cart_id = ?', cartId)) : null });
+    cart_item: cartId ? await shapeOne(await db.one('SELECT * FROM cart_items WHERE cart_id = ?', cartId)) : null });
 });
 
 /** 取消自動保留：還沒結帳（購物車裡）才能取消。許願的人取消後，許願回到「已報價」。 */
@@ -709,7 +738,9 @@ bpost('/api/v1/wishes/auto-cancel', async ({ me, body }) => {
 
 bpost('/api/v1/wishes/keep', async ({ me, body }) => {
   const w = await myWish(String(body.wish_id ?? ''), me.line_user_id);
-  await db.run("UPDATE wishlist SET wish_status = '保留下團' WHERE wish_id = ?", w.wish_id);
+  // 2026-12-21（QA O6）：已經下單的許願不能改成「保留下團」（不然採買和訂單對不起來）
+  if (w.wish_status === '已下單') throw err('NOT_EDITABLE', '已經下單的許願不能改成保留下團', 409);
+  await db.run("UPDATE wishlist SET wish_status = '保留下團' WHERE wish_id = ? AND wish_status <> '已下單'", w.wish_id);
   return ok(await oneWish(w.wish_id, me.line_user_id));
 });
 

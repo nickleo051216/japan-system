@@ -338,7 +338,8 @@ post('/api/v1/broadcast/close', async ({ actor, body }) => {
 post('/api/v1/broadcast/adjust', async ({ actor, body }) => {
   auth.requireCap(actor, 'broadcast');
   const delta = Number(body.delta);
-  if (!Number.isInteger(delta) || delta === 0) throw err('BAD_QTY', '請填要增加或減少的數量');
+  // 2026-12-21（QA O11）：3e9 會超過 int 範圍 → 500；一次最多 ±10000
+  if (!Number.isInteger(delta) || delta === 0 || Math.abs(delta) > 10000) throw err('BAD_QTY', '請填要增加或減少的數量（一次最多 ±10000）');
   const res = await db.run(
     `UPDATE broadcast SET quantity = quantity + ?, remaining = remaining + ?
       WHERE send_id = ? AND remaining + ? >= 0`, delta, delta, String(body.send_id ?? ''), delta);
@@ -468,6 +469,7 @@ post('/api/v1/wishes/to-broadcast', async ({ actor, body }) => {
 
 post('/api/v1/wishes/quote', async ({ actor, body }) => {
   auth.requireCap(actor, 'order.write');
+  auth.requireCap(actor, 'price.write');   // 2026-12-21（Y11）
   const w = await db.one('SELECT * FROM wishlist WHERE wish_id = ?', String(body.wish_id ?? ''));
   if (!w) throw err('NOT_FOUND', '找不到這個許願', 404);
   return ok(await quoteWish(actor, w, body));
@@ -578,6 +580,7 @@ post('/api/v1/wishes/progress', async ({ actor, body }) => {
   if (status && status !== '已報價' && !WISH_MARKS.includes(status)) {
     throw err('BAD_STATUS', `狀態只能是：${Object.keys(WISH_PROGRESS_LABELS).join('、')}`);
   }
+  if (status === '已報價') auth.requireCap(actor, 'price.write');   // 2026-12-21（Y11）：「已找到」就是報價，只有店主
   if (status && w.wish_status === '已下單') throw err('NOT_EDITABLE', '客人已經下單了', 409);
   if (!note && !status) throw err('BAD_REQUEST', '請寫一句進度，或選一個狀態');
   if (status === '已報價') {
@@ -616,6 +619,7 @@ post('/api/v1/wishes/progress', async ({ actor, body }) => {
  */
 post('/api/v1/orders/quote', async ({ actor, body }) => {
   auth.requireCap(actor, 'order.write');
+  auth.requireCap(actor, 'price.write');   // 2026-12-21（Y11）：報價、改價、改運費只有店主
   const order = await db.one('SELECT * FROM orders WHERE order_id = ?', String(body.order_id ?? ''));
   if (!order) throw err('ORDER_NOT_FOUND', '查無此訂單', 404);
   if (![STATUS.PENDING, STATUS.QUOTED].includes(order.status)) {
@@ -638,14 +642,15 @@ post('/api/v1/orders/quote', async ({ actor, body }) => {
       twd = await price.twdOf(jpy);
       if (twd === null) throw err('BAD_PRICE', `「${it.name}」超出價目表級距，請直接填台幣售價`);
     }
-    if (twd !== null && !(twd > 0)) throw err('BAD_PRICE', `「${it.name}」的售價必須大於 0`);
+    if (twd !== null && !(Number.isInteger(twd) && twd > 0 && twd <= 1000000)) throw err('BAD_PRICE', `「${it.name}」的售價要是 1～1,000,000 的整數`);
+    if (jpy !== null && !(Number.isInteger(jpy) && jpy > 0 && jpy <= 10000000)) throw err('BAD_PRICE', `「${it.name}」的日幣要是正整數`);
     planned.push({ it, jpy, twd: twd === null ? num(it.unit_price_twd) : twd, name: e.name ? String(e.name).trim() : null });
   }
   // 運費：店主有填就照填的（例如跟客人談好的優惠）；沒填（null 或不送）就照
   // 取貨方式與滿額免運重算 —— 文字、拍照下單結帳時常是 0 元，補上價錢後才知道有沒有到門檻。
   const manualFee = body.ship_fee_twd === undefined || body.ship_fee_twd === null || body.ship_fee_twd === ''
     ? null : num(body.ship_fee_twd);
-  if (manualFee !== null && !(manualFee >= 0)) throw err('BAD_PRICE', '運費不正確');
+  if (manualFee !== null && !(Number.isInteger(manualFee) && manualFee >= 0 && manualFee <= 100000)) throw err('BAD_PRICE', '運費要是 0～100,000 的整數');
 
   const advance = body.advance !== false && order.status === STATUS.PENDING;
   let shipFee;
@@ -664,7 +669,8 @@ post('/api/v1/orders/quote', async ({ actor, body }) => {
   // v1.6：第一次報好價（待確認 → 已報價）就 LINE 通知客人。之後改價不再通知（同一張訂單只通知一次）。
   if (advance) {
     const quoted = await db.one('SELECT * FROM orders WHERE order_id = ?', order.order_id);
-    await customerNotify.orderQuoted(quoted, { itemCount: current.length, statementDaysRaw: await db.setting('statement_days', '') });
+    await customerNotify.orderQuoted(quoted, { itemCount: current.length, pieces: current.reduce((a, i) => a + Number(i.qty), 0),
+      statementDaysRaw: await db.setting('statement_days', '') });
   }
   await audit.record({ actor: actor.line_user_id, action: 'order.quote', target: order.order_id,
     detail: { items: planned.map((p) => ({ item_id: p.it.item_id, unit_price_twd: p.twd })), ship_fee_twd: shipFee, ship_fee_auto: manualFee === null },
@@ -691,8 +697,12 @@ get('/api/v1/statements/admin-list', async ({ actor, query }) => {
   const rows = await db.all(
     `SELECT s.*, m.nickname, (SELECT count(*) FROM orders o WHERE o.statement_id = s.statement_id) AS order_count
        FROM statements s JOIN members m ON m.line_user_id = s.line_user_id
-      WHERE (?::text IS NULL OR s.payment_status = ?) ORDER BY s.created_at DESC LIMIT 500`,
-    query.status || null, query.status || null);
+      WHERE (?::text IS NULL OR s.payment_status = ?)
+        ${query.overdue === '1' ? "AND s.payment_status = '待付款' AND s.created_at < now() - make_interval(days => ?::int)" : ''}
+      ORDER BY s.created_at DESC LIMIT 500`,
+    query.status || null, query.status || null,
+    ...(query.overdue === '1' ? [parseInt(await db.setting('payment_deadline_days', '2'), 10) || 2] : []));
+  // 2026-12-21（QA O10）：overdue=1 只列逾期的（首頁「逾期付款」點進來，數字跟清單一樣）
   // v1.8：客人回報匯款附的截圖（私有 Storage），換成 15 分鐘的簽名網址。
   return ok(await storage.resolve(rows.map((s) => ({ ...s, total_amount: num(s.total_amount), transfer_proof: s.transfer_proof || null })), 'transfer_proof'));
 });
@@ -820,8 +830,9 @@ raw('GET', '/api/v1/cron/statements', async ({ req, res }) => {
   } catch (e) {
     if (!e.status) console.error('[cron] 自動結算失敗：', e.message);
     if (e.status === 401 || e.status === 503) {
-      if (fromVercel) await recordAutoCheck({ result: 'blocked', reason: 'Vercel 排程的鑰匙對不上（CRON_SECRET 沒設定、沒重新部署，或值不一樣）', via: 'vercel' });
-      else console.warn('[cron] 擋下一個沒有鑰匙的請求（不是 Vercel 排程，不記結算紀錄）');
+      // 2026-12-21（QA Y3）：User-Agent 誰都能假裝，不能拿來決定要不要把燈弄紅。沒鑰匙的請求一律只記 log；
+      // 真的是 Vercel 排程的鑰匙壞掉，36 小時沒有成功的檢查，燈號也會自己變紅（autoStatementStatus 的 stale）。
+      console.warn(`[cron] 擋下一個鑰匙不對的請求（${fromVercel ? 'UA 是 vercel-cron' : '不是 Vercel 排程'}），不記結算紀錄`);
     } else {
       await recordAutoCheck({ result: 'error', reason: e.status ? e.message : '自動結算失敗，明天會再試', via: fromVercel ? 'vercel' : 'other' });
     }
@@ -894,7 +905,7 @@ async function reconcileStatement(s, { amount, by, method = 'transfer', last5 = 
       uid('pay'), s.statement_id, amount, method || 'transfer',
       last5 || s.last_five_matched || null, now(), by);
     // orders.paid 是生成欄位，寫 payment_status 就好。
-    await db.run("UPDATE orders SET payment_status = '已核對', paid_at = ? WHERE statement_id = ?", now(), s.statement_id);
+    await db.run("UPDATE orders SET payment_status = '已核對', paid_at = ? WHERE statement_id = ? AND status NOT IN ('已取消','缺貨')", now(), s.statement_id);
     if (extra) await extra();
   });
   await audit.record({ actor: by, action: 'statement.reconcile', target: s.statement_id,
@@ -1001,6 +1012,9 @@ post('/api/v1/orders/create', async ({ actor, body }) => {
 
   const pickupType = String(body.pickup_type || 'cvs');
   if (!['cvs', 'home'].includes(pickupType)) throw err('BAD_PICKUP', '取貨方式只能是超商或宅配');
+  // 2026-12-21（QA A14）：跟客人結帳同一套檢查 —— 超商要有門市、宅配要有手機和地址（收件人沒填用 LINE 名稱）。
+  // 不齊回 PICKUP_INCOMPLETE（details.missing），請客人先在前台「收件資料」填好，或請店主到成員頁補。
+  require('../lib/pickup').resolve(member, { type: pickupType });
   const pickup = pickupType === 'cvs'
     ? [member.cvs_brand, member.cvs_store_name].filter(Boolean).join(' ') || '超商取貨'
     : shipfee.HOME_PICKUP;

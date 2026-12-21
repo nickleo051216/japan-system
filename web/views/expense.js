@@ -1,4 +1,4 @@
-import { GET, POST, h, nt, jpy, pct, toast, fail, session } from '../app.js';
+import { GET, POST, h, nt, jpy, pct, toast, fail, session, thumb } from '../app.js';
 
 /**
  * F-07 拍收據記帳（原「拍照請款」，2026-11-19 改名：周小姐以為這裡是放商品照的地方）.
@@ -38,10 +38,10 @@ export async function render(root, ctx) {
         class: 'persona', style: selected ? 'border-color:var(--accent);background:var(--accent-soft)' : '',
         onClick: () => { state.proc = r; state.ocr = null; state.receiptUrl = null; renderAll(); },
       },
-        h('img', { class: 'thumb', src: r.image_url, alt: r.name_zh }),
+        thumb(r.image_url, r.name_zh),
         h('div', { style: 'flex:1' },
           h('div', {}, r.name_zh),
-          h('div', { class: 'tiny muted' }, `${r.sku}　買到 ${r.got_qty ?? 0}/${r.need_qty} 件　已登錄 ${r.receipts || 0} 張收據`)),
+          h('div', { class: 'tiny muted' }, `${r.sku || '沒有貨號'}　買到 ${r.got_qty ?? 0}/${r.need_qty} 件　已登錄 ${r.receipts || 0} 張收據`)),
         showCost && r.unit_cost_twd != null ? h('span', { class: 'tag' }, `成本 ${nt(r.unit_cost_twd)}`) : null,
         selected ? h('span', { class: 'tag blue' }, '已選') : null));
     }

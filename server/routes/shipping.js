@@ -8,7 +8,7 @@ const { STATUS, transition } = require('../lib/state');
 const { uid, now } = require('../lib/ids');
 const sig = require('../lib/signature');
 const notify = require('../lib/notify');
-const { itemsOf, procurementCoverage, notificationText, shipmentPayload } = require('./orders');
+const { itemsOf, procurementCoverage, notificationText, shipmentPayload, groupPending, closeGroupIfDone } = require('./orders');
 const procKey = require('../lib/proc-key');
 
 const err = (code, message, status = 400) => Object.assign(new Error(message), { code, status });
@@ -37,6 +37,9 @@ async function runChecks(raw) {
   };
 
   if (order.status === STATUS.SHIPPED) return { level: 'yellow', code: 'ALREADY_SHIPPED', step: 4, message: '這張單已經出過貨了', ...context };
+  // 2026-12-21（QA A6）：併單的出貨單還有別張沒寄 → 黃燈，請整張出貨單一起寄
+  const grp = await groupPending(order);
+  if (grp) return { level: 'yellow', code: 'IN_SHIP_GROUP', step: 4, message: `這張單跟 ${grp.others.join('、')} 在同一張出貨單 ${grp.ship_group_id}，要整箱一起寄`, ship_group_id: grp.ship_group_id, ...context };
   if (!order.paid) return { level: 'yellow', code: 'UNPAID', step: 5, message: '這位客人還沒付款', ...context };
   const coverage = await procurementCoverage(order.order_id);
   if (!coverage.complete) return { level: 'yellow', code: 'INCOMPLETE_PROCUREMENT', step: 6, message: '這張單還有品項沒買到', missing: coverage.missing, ...context };
@@ -50,7 +53,8 @@ post('/api/v1/scan/verify', async ({ actor, body }) => {
   const result = await runChecks(body.code);
   await audit.record({ actor: actor.line_user_id, action: 'scan.verify', target: result.order_id || null,
     detail: { code: String(body.code || '').slice(0, 64), level: result.level, check: result.code },
-    result: result.level === 'green' ? 'ok' : result.level === 'yellow' ? 'warn' : 'blocked' });
+    // 2026-12-21（QA A13）：只是「掃到」黃燈不是放行，記 ok（level 寫在 detail 裡）；真的覆寫出貨在 scan.commit 才記 warn
+    result: result.level === 'red' ? 'blocked' : 'ok' });
   return ok(result);
 });
 
@@ -85,6 +89,9 @@ post('/api/v1/scan/commit', async ({ actor, body }) => {
   // Shipment, status and the queued notification land together or not at all:
   // an order must never read 已出貨 with nobody scheduled to tell the customer.
   await db.tx(async () => {
+    // 2026-12-21（QA O2）：鎖住再確認一次，同時掃兩次只會出一次貨
+    const cur = await db.one('SELECT status FROM orders WHERE order_id = ? FOR UPDATE', order.order_id);
+    if (!cur || cur.status !== STATUS.ARRIVED) throw err('ALREADY_SHIPPED', '這張單已經出過貨了，不可重複出貨', 409);
     await db.run('INSERT INTO shipments (shipment_id, order_id, shipped_at, verified_by_scan, operator, override_reason) VALUES (?,?,?,?,?,?)',
       uid('shp'), order.order_id, now(), true, actor.line_user_id, reason);
     await transition(order.order_id, STATUS.SHIPPED, { actor: actor.line_user_id, reason: reason || '掃碼核對通過' });
@@ -92,10 +99,19 @@ post('/api/v1/scan/commit', async ({ actor, body }) => {
       payload: await shipmentPayload(order, text) });
   });
   notify.poke();
+  await closeGroupIfDone(order.ship_group_id);
   await audit.record({ actor: actor.line_user_id, action: 'scan.commit', target: order.order_id,
     detail: { check: result.code, override_reason: reason, verified_by_scan: true }, result: reason ? 'warn' : 'ok' });
 
   return ok({ order_id: order.order_id, status: STATUS.SHIPPED, verified_by_scan: true, override_reason: reason, notification: text });
+});
+
+/** 按下「列印」才記稽核（QA A13）。 */
+post('/api/v1/labels/printed', async ({ actor, body }) => {
+  auth.requireCap(actor, 'shipment.write');
+  const ids = Array.isArray(body.order_ids) ? body.order_ids.map(String).slice(0, 500) : [];
+  await audit.record({ actor: actor.line_user_id, action: 'label.print', detail: { count: ids.length, order_ids: ids.slice(0, 50) }, result: 'ok' });
+  return ok({ count: ids.length });
 });
 
 // F-15 QR 出貨標籤產生器
@@ -129,14 +145,14 @@ get('/api/v1/labels/data', async ({ actor, query }) => {
       qr_svg: svg,
     });
   }
-  await audit.record({ actor: actor.line_user_id, action: 'label.print', detail: { count: labels.length }, result: 'ok' });
+  // 2026-12-21（QA A13）：打開頁面只是預覽，不記「列印」；真的按列印才由前台呼叫 /labels/printed 記一筆
   return ok({ labels });
 });
 
 // F-19 出貨稽核軌跡
 get('/api/v1/audit/list', async ({ actor, query }) => {
   auth.requireCap(actor, 'audit.read');
-  const rows = await audit.list({ from: query.from, to: query.to, actor: query.actor, result: query.result, limit: Number(query.limit) || 200 });
+  const rows = await audit.list({ from: query.from, to: query.to, actor: query.actor, result: query.result, limit: Math.min(Math.max(parseInt(query.limit, 10) || 200, 1), 1000) });
   return ok(await labelAudit(rows));
 });
 
@@ -183,7 +199,7 @@ get('/api/v1/shipments/list', async ({ actor, query }) => {
     `SELECT s.*, o.status, m.nickname FROM shipments s
        JOIN orders o ON o.order_id = s.order_id
        JOIN members m ON m.line_user_id = o.line_user_id
-      ORDER BY s.shipped_at DESC LIMIT ?`, Number(query.limit) || 100);
+      ORDER BY s.shipped_at DESC LIMIT ?`, Math.min(Math.max(parseInt(query.limit, 10) || 100, 1), 1000));
   return ok(rows.map((r) => ({ ...r, verified_by_scan: !!r.verified_by_scan })));
 });
 

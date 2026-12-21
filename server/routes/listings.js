@@ -42,8 +42,10 @@ async function shape(rows) {
     const state = ocrState(d);
     // 2026-12-08：品名／價錢是空的就帶 AI 的結果（以前人先改過價錢，AI 的品名就整筆不套用，畫面一直空白）。
     // name_from_ai／price_from_ai：畫面標「AI 建議，請確認」。資料庫裡的 name／price_twd 不動，刊登時才用。
-    const nameFromAi = !d.name && !!d.ai_name;
-    const priceFromAi = num(d.price_twd) === null && num(d.ai_price_twd) !== null;
+    // 2026-12-21（QA A15）：辨識回寫會把 AI 的品名直接填進 name（#65），所以「name 跟 ai_name 一樣」也是 AI 建議；
+    // 以前只看 name 空不空，AI 填好的品名就變成 false、提示寫「請確認商品名稱」。
+    const nameFromAi = !!d.ai_name && (!d.name || d.name === d.ai_name);
+    const priceFromAi = num(d.ai_price_twd) !== null && (num(d.price_twd) === null || num(d.price_twd) === num(d.ai_price_twd));
     const priceTwd = priceFromAi ? num(d.ai_price_twd) : num(d.price_twd);
     return {
       draft_id: d.draft_id, image_url: d.image_url, name: d.name || d.ai_name || '', price_twd: priceTwd,

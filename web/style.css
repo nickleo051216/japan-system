@@ -486,3 +486,6 @@ details.listing[open] > summary h2::before { content: '▾ '; }
 .claim-id { font-size: 10px; opacity: .6; }
 .rcp-fig { margin: 0; display: grid; gap: 2px; justify-items: center; }
 .rcp-fig figcaption { font-size: 11px; color: var(--ink-soft); white-space: nowrap; }
+
+/* 2026-12-21（QA A8）：沒有照片的預設圖 */
+.thumb.ph { display: inline-grid; place-items: center; font-size: 20px; color: var(--muted, #888); }

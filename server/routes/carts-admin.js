@@ -190,18 +190,23 @@ post('/api/v1/cart-cancels/decide', async ({ actor, body }) => {
   if (!['confirmed', 'ordered'].includes(c.status)) throw err('NOT_EDITABLE', '客人已經移除了這個品項', 409);
   const bought = isBought(c);
   let drop = null;
+  // 2026-12-21（QA R6）：先用條件式 UPDATE 把申請「認領」下來（還是 requested、品項還是 confirmed 才改得到），
+  // 改到了才回補喊單數量、累加棄單次數。同時按好幾次同意：只有第一個改得到，其他 409，不會重複回補（超賣）。
   await db.tx(async () => {
     if (action === 'approve') {
+      const res = await db.run(`UPDATE cart_items SET status = 'removed', cancel_status = 'approved', cancel_decided_at = now(),
+                     cancel_decided_by = ?, cancel_note = ? WHERE cart_id = ? AND cancel_status = 'requested' AND status = 'confirmed'`,
+        actor.line_user_id, note, c.cart_id);
+      if (Number(res.changes) !== 1) throw err('NOT_REQUESTED', '這個取消申請剛剛已經處理過了', 409);
       if (c.source === 'broadcast' && c.ref) {
         await db.run('UPDATE broadcast SET remaining = remaining + ? WHERE send_id = ?', c.qty, c.ref);
         const r = await db.run('UPDATE members SET shout_drops = shout_drops + 1 WHERE line_user_id = ? RETURNING shout_drops', c.line_user_id);
         drop = Number(r.rows[0].shout_drops);
       }
-      await db.run(`UPDATE cart_items SET status = 'removed', cancel_status = 'approved', cancel_decided_at = now(),
-                     cancel_decided_by = ?, cancel_note = ? WHERE cart_id = ?`, actor.line_user_id, note, c.cart_id);
     } else {
-      await db.run(`UPDATE cart_items SET cancel_status = 'rejected', cancel_decided_at = now(),
-                     cancel_decided_by = ?, cancel_note = ? WHERE cart_id = ?`, actor.line_user_id, note, c.cart_id);
+      const res = await db.run(`UPDATE cart_items SET cancel_status = 'rejected', cancel_decided_at = now(),
+                     cancel_decided_by = ?, cancel_note = ? WHERE cart_id = ? AND cancel_status = 'requested'`, actor.line_user_id, note, c.cart_id);
+      if (Number(res.changes) !== 1) throw err('NOT_REQUESTED', '這個取消申請剛剛已經處理過了', 409);
     }
   });
   await audit.record({ actor: actor.line_user_id, action: `cart.cancel_${action}`, target: c.cart_id,
@@ -211,7 +216,8 @@ post('/api/v1/cart-cancels/decide', async ({ actor, body }) => {
     : `❌ 取消申請沒有通過\n\n「${c.name}」×${c.qty} 會照原本的安排幫你買。\n${note ? `店家說：${note}\n` : ''}`
       + `\n有問題歡迎直接回覆這則訊息。\n\n查看購物車 👉\n${link('cart')}`;
   const notified = await customerNotify.soft({ kind: 'cart_cancel', lineUserId: c.line_user_id,
-    payload: { cart_id: c.cart_id, ref: `${c.cart_id}:${action}:${Date.now()}`, path: 'cart', text } });
+    payload: { cart_id: c.cart_id, ref: `${c.cart_id}:${action}:${Date.now()}`, path: 'cart', text,
+      title: `${action === 'approve' ? '取消申請已同意' : '取消申請沒有通過'}：${c.name}` } });
   const fresh = await db.one('SELECT c.*, m.nickname, m.member_no FROM cart_items c JOIN members m ON m.line_user_id = c.line_user_id WHERE c.cart_id = ?', c.cart_id);
   const lim = drop === null ? null : await drops.limit();
   return ok({ ...(await cancelShape(fresh)), action, status: fresh.status, notified,

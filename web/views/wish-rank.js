@@ -52,7 +52,7 @@ export async function render(root, ctx) {
     const st = h('select', {},
       h('option', { value: '' }, '狀態不變'),
       h('option', { value: '許願中' }, '許願中'),
-      h('option', { value: '已找到' }, '已找到（要填台幣單價）'),
+      session.can('price.write') ? h('option', { value: '已找到' }, '已找到（要填台幣單價）') : null,
       h('option', { value: '缺貨' }, '缺貨（會 LINE 通知許願的人）'));
     const priceIn = h('input', { type: 'number', min: '1', inputmode: 'numeric', placeholder: '台幣單價，例如 590', value: w.quote_twd ?? '' });
     const priceBox = h('label', { class: 'field', style: 'display:none' }, h('span', {}, '台幣單價（＝報價，客人看得到）'), priceIn);

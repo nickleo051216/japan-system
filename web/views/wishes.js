@@ -26,7 +26,7 @@ const WALL = {
  * 「轉成喊單」一鍵開喊單，並 LINE 通知所有想要的人。
  */
 export async function render(root, ctx) {
-  const canWrite = session.can('order.write');
+  const canWrite = session.can('price.write');
   const canWall = session.can('broadcast');
   const tab = TABS.find((t) => t.key === (ctx.query.tab || ctx.query.status)) || TABS[0];
   const rows = await GET('/api/v1/wishes/admin-list?' + tab.q.replace(/=(.*)$/, (_, v) => '=' + encodeURIComponent(v)));

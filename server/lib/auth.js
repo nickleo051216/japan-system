@@ -47,6 +47,8 @@ const CAPABILITIES = {
   'procurement.read':  ['owner', 'helper'],
   'procurement.write': ['owner', 'helper'],  // 成本寫入必須是 helper/owner (F-07 前置)
   'audit.read':        ['owner'],
+  // 2026-12-21（Nick 決定 Y11）：改價、改運費、報價只有店主。小幫手原本的工作（採買結果、補登、請款）不受影響。
+  'price.write':       ['owner'],
 };
 
 const can = (actor, capability) => !!actor && (CAPABILITIES[capability] || []).includes(actor.role);
@@ -54,6 +56,7 @@ const can = (actor, capability) => !!actor && (CAPABILITIES[capability] || []).i
 function requireCap(actor, capability) {
   if (!actor) throw Object.assign(new Error('尚未登入'), { code: 'UNAUTHENTICATED', status: 401 });
   if (!can(actor, capability)) {
+    if (capability === 'price.write') throw Object.assign(new Error('只有店主可以改價'), { code: 'OWNER_ONLY', status: 403 });
     throw Object.assign(new Error('權限不足'), { code: 'FORBIDDEN', status: 403 });
   }
 }
@@ -66,8 +69,10 @@ function redact(actor, obj) {
   if (!obj || typeof obj !== 'object') return obj;
   if (Array.isArray(obj)) return obj.map((o) => redact(actor, o));
   const out = { ...obj };
-  const COST_FIELDS = ['unit_cost_jpy', 'unit_cost_twd', 'actual_cost_jpy', 'est_cost_jpy', 'margin_pct', 'cost_twd', 'gross_profit_twd', 'cost_registered_twd'];
-  const PRICE_FIELDS = ['price_twd', 'unit_price_twd', 'total_twd', 'revenue_twd', 'unpaid_twd', 'amount_twd'];
+  // 2026-12-21（QA Y4／A9）：毛利的分母、沒算成本的營收也是成本資訊；許願報價（quote_twd）、運費、對帳金額是售價資訊。
+  const COST_FIELDS = ['unit_cost_jpy', 'unit_cost_twd', 'actual_cost_jpy', 'est_cost_jpy', 'margin_pct', 'cost_twd', 'gross_profit_twd', 'cost_registered_twd',
+    'margin_basis_revenue_twd', 'uncosted_revenue_twd'];
+  const PRICE_FIELDS = ['price_twd', 'unit_price_twd', 'total_twd', 'revenue_twd', 'unpaid_twd', 'amount_twd', 'quote_twd', 'ship_fee_twd', 'total_amount'];
   if (!can(actor, 'order.read.cost')) for (const f of COST_FIELDS) if (f in out) delete out[f];
   if (!can(actor, 'order.read.price')) for (const f of PRICE_FIELDS) if (f in out) delete out[f];
   for (const [k, v] of Object.entries(out)) if (v && typeof v === 'object') out[k] = redact(actor, v);

@@ -48,10 +48,12 @@ async function soft(item) {
 }
 
 /** 訂單報價好了（待確認 → 已報價）。 */
-async function orderQuoted(order, { itemCount, statementDaysRaw } = {}) {
+async function orderQuoted(order, { itemCount, pieces, statementDaysRaw } = {}) {
   const next = md(statementDays.nextDue(statementDaysRaw));
   const goods = Number(order.total_twd) - Number(order.ship_fee_twd || 0);
-  const text = `💰 報價好了\n\n訂單 ${order.order_id}${itemCount ? `（${itemCount} 件）` : ''}\n`
+  // 2026-12-21（QA A10）：「（3 件）」其實是 3 項 9 件 → 寫清楚「3 項、共 9 件」
+  const count = itemCount ? (pieces && pieces !== itemCount ? `（${itemCount} 項、共 ${pieces} 件）` : `（${itemCount} 件）`) : '';
+  const text = `💰 報價好了\n\n訂單 ${order.order_id}${count}\n`
     + `商品 ${ntd(goods)}＋運費 ${ntd(order.ship_fee_twd)}＝${ntd(order.total_twd)}\n\n`
     + (next ? `${next} 結算時會一起出對帳單，到時候再付款就好 🙏\n` : '')
     + `查看訂單 👉\n${link('orders')}`;
