@@ -134,9 +134,26 @@ function requireOwner(actor) {
   if (!isOwner(actor)) throw err('FORBIDDEN', '取消申請只有店主能處理', 403);
 }
 
+/**
+ * 2026-12-21：修好之前（結帳沒擋申請取消的品項），有些申請取消的品項已經被結帳進訂單了。
+ * cart_items 沒有記訂單編號，用「同一位客人、這件之後成立的訂單裡同品名同數量」找最可能的那張。
+ */
+async function orderOf(r) {
+  if (r.status !== 'ordered') return null;
+  const o = await db.one(
+    `SELECT o.order_id FROM orders o JOIN order_items oi ON oi.order_id = o.order_id
+      WHERE o.line_user_id = ? AND oi.name = ? AND oi.qty = ? AND o.created_at >= ?
+      ORDER BY o.created_at LIMIT 1`, r.line_user_id, r.name, r.qty, r.created_at);
+  return o ? o.order_id : null;
+}
+
 async function cancelShape(r) {
   const [x] = await storage.resolve([{ ...cartShape(r), image_url: r.image_url || null }], 'image_url');
+  const ordered = r.status === 'ordered';
+  const orderId = ordered ? await orderOf(r) : null;
   return {
+    ordered, order_id: orderId,
+    ordered_hint: ordered ? `已經結帳進訂單${orderId ? ` ${orderId}` : ''}，請到「訂單管理」把這一項移除（或拒絕這個申請）` : null,
     ...x, nickname: r.nickname, member_no: r.member_no || null, source_zh: SOURCE_ZH[r.source] || r.source,
     reason: r.cancel_reason || null, requested_at: r.cancel_requested_at,
     bought: isBought(r), bought_hint: isBought(r) ? BOUGHT_HINT : null,
@@ -150,7 +167,7 @@ get('/api/v1/cart-cancels/list', async ({ actor }) => {
   try {
     rows = await db.all(
       `SELECT c.*, m.nickname, m.member_no FROM cart_items c JOIN members m ON m.line_user_id = c.line_user_id
-        WHERE c.cancel_status = 'requested' AND c.status = 'confirmed' ORDER BY c.cancel_requested_at`);
+        WHERE c.cancel_status = 'requested' AND c.status IN ('confirmed','ordered') ORDER BY c.cancel_requested_at`);
   } catch (e) { if (e.code !== '42703') throw e; }   // 027 還沒跑：沒有申請
   return ok(await Promise.all(rows.map(cancelShape)));
 });
@@ -164,7 +181,13 @@ post('/api/v1/cart-cancels/decide', async ({ actor, body }) => {
     String(body.cart_id ?? ''));
   if (!c) throw err('CART_NOT_FOUND', '找不到這個品項', 404);
   if (c.cancel_status !== 'requested') throw err('NOT_REQUESTED', '這個品項沒有在等處理的取消申請', 409);
-  if (c.status !== 'confirmed') throw err('NOT_EDITABLE', '客人已經結帳或移除了這個品項', 409);
+  // 已經結帳進訂單（2026-12-21 修好之前留下的）：同意要到訂單管理移除那一項、重算金額，這裡不動訂單。拒絕照常。
+  if (c.status === 'ordered' && action === 'approve') {
+    const orderId = await orderOf(c);
+    throw Object.assign(err('ALREADY_ORDERED', `這一項已經結帳進訂單${orderId ? ` ${orderId}` : ''}，請到「訂單管理」移除這一項後再處理`, 409),
+      { details: { order_id: orderId } });
+  }
+  if (!['confirmed', 'ordered'].includes(c.status)) throw err('NOT_EDITABLE', '客人已經移除了這個品項', 409);
   const bought = isBought(c);
   let drop = null;
   await db.tx(async () => {

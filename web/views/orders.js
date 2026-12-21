@@ -7,7 +7,7 @@ const COMBOS = [['待確認,已報價', '待採購（待確認＋已報價）'],
 
 export async function render(root, ctx) {
   // 首頁數字格點進來會帶篩選：unpaid=1（待收款）、status 可以是好幾個（待採購、缺貨・取消）、batch（只看這一團）。
-  const state = { status: ctx.query.unpaid === '1' ? UNPAID : (ctx.query.status || ''), q: '', batch: ctx.query.batch || '' };
+  const state = { status: ctx.query.unpaid === '1' ? UNPAID : (ctx.query.status || ''), q: ctx.query.q || '', batch: ctx.query.batch || '' };
   const known = [UNPAID, ...COMBOS.map((c) => c[0]), ...STATUSES];
   const custom = state.status && !known.includes(state.status) ? state.status : null;
 
@@ -24,7 +24,7 @@ export async function render(root, ctx) {
       ...COMBOS.map(([v, label]) => h('option', { value: v, selected: v === state.status }, label)),
       ...STATUSES.map((s) => h('option', { value: s, selected: s === state.status }, s)),
       custom ? h('option', { value: custom, selected: true }, custom) : null),
-    h('input', { type: 'search', placeholder: '訂單編號 / 暱稱', style: 'width:200px', onInput: (e) => { state.q = e.target.value; clearTimeout(state.t); state.t = setTimeout(load, 250); } }),
+    h('input', { type: 'search', placeholder: '訂單編號 / 暱稱', style: 'width:200px', value: state.q, onInput: (e) => { state.q = e.target.value; clearTimeout(state.t); state.t = setTimeout(load, 250); } }),
     session.can('payment.reconcile') ? h('button', { class: 'btn', onClick: reconcileDialog }, '付款對帳') : null,
     session.can('order.write') ? h('button', {
       class: 'btn primary', onClick: () => openCreateOrder(() => load()).catch(fail),
@@ -107,11 +107,16 @@ export async function render(root, ctx) {
       h('td', { class: 'tiny muted' }, l.reason || ''))))));
 
     const actions = [];
-    if (session.can('order.write') && ['待確認', '已報價'].includes(o.status)) {
+    // 2026-12-21：已付款／已開對帳單的訂單金額鎖定，不給改價和拆單，改成一行灰字說明
+    const locked = o.amount_lock;
+    if (locked && session.can('order.write') && ['待確認', '已報價'].includes(o.status)) {
+      body.append(h('div', { class: 'small muted', style: 'margin-top:12px' }, `🔒 ${locked.reason}，不能改價或拆單。`));
+    }
+    if (!locked && session.can('order.write') && ['待確認', '已報價'].includes(o.status)) {
       actions.push({ label: o.status === '待確認' ? '報價' : '修改報價', primary: o.status === '待確認',
         onClick: (close) => { close(); quoteDialog(o); } });
     }
-    if (session.can('order.write') && session.member.role === 'owner' && o.status === '已報價') {
+    if (!locked && session.can('order.write') && session.member.role === 'owner' && o.status === '已報價') {
       actions.push({ label: '拆單', onClick: (close) => { close(); splitDialog(o); } });
     }
     if (session.can('shipment.write') && o.status === '已到貨') {

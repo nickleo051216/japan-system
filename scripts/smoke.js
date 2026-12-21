@@ -290,9 +290,19 @@ const login = async (id) =>
     check('出貨紀錄標記是否經掃碼', ships.every((s) => typeof s.verified_by_scan === 'boolean'));
 
     section('F-04 拆單');
+    // 2026-12-21：已付款／已開對帳單的訂單不能拆（金額鎖定）。
+    // 種子裡的已報價單全都付過了 → 先確認會被擋，再暫時改回待付款來測拆單本身，拆完把父子單都還原成已核對。
+    check('已付款的單不能拆 → 409 ORDER_PAID', (await api('POST', '/api/v1/orders/split', { token: owner, body: { order_id: 'HB2608-003', items: [{ item_id: 'x', qty: 1 }] } })).json.error?.code === 'ORDER_PAID');
+    const pgq = async (q, args = []) => {
+      const { Client } = require('pg');
+      const c = new Client({ connectionString: databaseUrl }); await c.connect();
+      try { return (await c.query(q, args)).rows; } finally { await c.end(); }
+    };
+    await pgq("UPDATE orders SET payment_status = '待付款' WHERE order_id = 'HB2608-003'");
     const detail = (await api('GET', '/api/v1/orders/detail?order_id=HB2608-003', { token: owner })).json.data;
     const totalBefore = detail.total_twd;
     const split = (await api('POST', '/api/v1/orders/split', { token: owner, body: { order_id: 'HB2608-003', items: [{ item_id: detail.items[0].item_id, qty: 1 }] } })).json;
+    await pgq("UPDATE orders SET payment_status = '已核對' WHERE order_id = 'HB2608-003' OR parent_order_id = 'HB2608-003'");
     check('拆單成功', split.ok, split);
     check('拆分前後總額一致', Math.abs(split.data.parent_total_twd + split.data.child_total_twd - totalBefore) < 0.01);
     check('助手不可拆單', (await api('POST', '/api/v1/orders/split', { token: helper, body: { order_id: 'HB2608-002', items: [{ item_id: 'x', qty: 1 }] } })).status === 403);
@@ -3119,6 +3129,94 @@ const login = async (id) =>
     await B('POST', '/api/v1/cart/remove', { body: { cart_id: tc2.cart_item.cart_id } });
     const after = (await mine()).find((x) => x.wish_id === w2.wish_id);
     check('客人已經下單、還沒買到 → 移到「待採購」，不能再下單', after && after.tab === 'buying' && after.can_order === false && after.wish_status === '已下單', after);
+    }
+
+    {
+    section('2026-12-21 正式環境實測：AI 辨識中不能確認、卡住的救回來、申請取消中不能結帳、已進訂單的取消');
+    const MK = { headers: { 'X-Notify-Token': 'smoke-notify-secret' } };
+    const sqlq = async (q, args = []) => {
+      const { Client } = require('pg');
+      const c = new Client({ connectionString: databaseUrl }); await c.connect();
+      try { return (await c.query(q, args)).rows; } finally { await c.end(); }
+    };
+    const pic = 'data:image/jpeg;base64,' + Buffer.from('fake-jpeg-1221').toString('base64');
+    const img = async (n) => (await B('POST', '/api/v1/cart/add-image', { body: { file_name: `ocr_temp_r1221xx${n}_20261221130000${n}.jpg`, data: pic } })).json.data;
+    const r1 = await img(1);
+    check('（前置）拍照下單 → AI 辨識中', r1.ocr_status === 'pending', r1);
+    const c1 = await B('POST', '/api/v1/cart/confirm', { body: { cart_ids: [r1.cart_id] } });
+    check('AI 還在辨識就按確認 → 409 OCR_PENDING「AI 還在辨識這張照片，好了再確認」', c1.status === 409 && c1.json.error.code === 'OCR_PENDING' && /好了再確認/.test(c1.json.error.message), c1.json);
+    const t1 = (await B('POST', '/api/v1/cart/add-text', { body: { name: '1221 文字品項', qty: 1, jpy_taxed: 1000 } })).json.data;
+    const c2 = (await B('POST', '/api/v1/cart/confirm', { body: { cart_ids: [r1.cart_id, t1.cart_id] } })).json.data;
+    check('全部確認：辨識中的跳過（skipped 帶原因），其他照常確認', JSON.stringify(c2.confirmed) === JSON.stringify([t1.cart_id])
+      && c2.skipped.length === 1 && c2.skipped[0].cart_id === r1.cart_id && c2.skipped[0].code === 'OCR_PENDING', c2);
+    const r3 = await img(3);
+    await sqlq('UPDATE cart_items SET ocr_attempts = 5 WHERE cart_id = $1', [r3.cart_id]);
+    check('辨識失敗滿 5 次 → 照舊可以確認（待現場報價）', (await B('POST', '/api/v1/cart/confirm', { body: { cart_ids: [r3.cart_id] } })).json.data.confirmed[0] === r3.cart_id);
+
+    // 正式環境卡住的舊資料：還在辨識就被確認了（status=confirmed、ocr_attempts=0）
+    await sqlq("UPDATE cart_items SET status = 'confirmed' WHERE cart_id = $1", [r1.cart_id]);
+    const r2 = await img(2);
+    await sqlq("UPDATE cart_items SET status = 'confirmed', name = '客人自己寫的名字' WHERE cart_id = $1", [r2.cart_id]);
+    const jobs = (await api('POST', '/api/v1/ocr/pending', { ...MK, body: { limit: 50 } })).json.data.jobs;
+    check('已經確認、還沒有價錢的拍照品項 → /ocr/pending 也撈得到（救回卡住的）', jobs.some((j) => j.cart_id === r1.cart_id) && jobs.some((j) => j.cart_id === r2.cart_id), jobs.map((j) => j.cart_id));
+    const w1 = (await api('POST', '/api/v1/ocr/result', { ...MK, body: { cart_id: r1.cart_id, name: '麵包超人 水壺', jpy_taxed: 1639, ai_confidence: 'high' } })).json.data;
+    check('辨識結果回來 → 品名、價錢填好，狀態維持已確認', w1.applied && w1.cart_item.name === '麵包超人 水壺' && w1.cart_item.price_twd === 600
+      && w1.cart_item.status === 'confirmed' && w1.cart_item.ocr_status === 'done', w1);
+    const w2 = (await api('POST', '/api/v1/ocr/result', { ...MK, body: { cart_id: r2.cart_id, name: 'AI 的名字', price_twd: 350, ai_confidence: 'high' } })).json.data;
+    check('只填空的欄位：客人寫的品名不被蓋掉，價錢補上', w2.cart_item.name === '客人自己寫的名字' && w2.cart_item.price_twd === 350, w2.cart_item);
+
+    // 申請取消中不能結帳
+    await B('POST', '/api/v1/cart/cancel-request', { body: { cart_id: t1.cart_id, reason: '先不要' } });
+    const co = await B('POST', '/api/v1/orders/checkout', { body: { cart_ids: [t1.cart_id], pickup: { type: 'cvs' }, invoice: { type: 'carrier' } } });
+    check('有品項正在申請取消 → 結帳 409 CANCEL_PENDING（details.cart_ids 列出是哪幾件）', co.status === 409 && co.json.error.code === 'CANCEL_PENDING'
+      && co.json.error.details.cart_ids[0] === t1.cart_id, co.json);
+    check('（沒有成立訂單，品項還在購物車）', (await B('GET', '/api/v1/cart/list')).json.data.some((c) => c.cart_id === t1.cart_id && c.status === 'confirmed'));
+    await api('POST', '/api/v1/cart-cancels/decide', { token: owner, body: { cart_id: t1.cart_id, action: 'approve' } });
+
+    // 修好之前留下的：申請取消的品項已經被結帳進訂單
+    const u = (await B('POST', '/api/v1/cart/add-text', { body: { name: '1221 已經進訂單 的口水巾', qty: 2, jpy_taxed: 1000 } })).json.data;
+    await B('POST', '/api/v1/cart/confirm', { body: { cart_ids: [u.cart_id] } });
+    const uo = (await B('POST', '/api/v1/orders/checkout', { body: { cart_ids: [u.cart_id], pickup: { type: 'cvs' }, invoice: { type: 'carrier' } } })).json.data;
+    await sqlq("UPDATE cart_items SET cancel_status = 'requested', cancel_requested_at = now() WHERE cart_id = $1", [u.cart_id]);
+    const li = (await api('GET', '/api/v1/cart-cancels/list', { token: owner })).json.data.find((x) => x.cart_id === u.cart_id);
+    check('取消申請清單也列出已經進訂單的（標 ordered、找得到訂單編號、提示去訂單管理）', li && li.ordered === true && li.order_id === uo.order_id && /訂單管理/.test(li.ordered_hint), li);
+    const ap = await api('POST', '/api/v1/cart-cancels/decide', { token: owner, body: { cart_id: u.cart_id, action: 'approve' } });
+    check('已經進訂單 → 同意回 409 ALREADY_ORDERED（帶訂單編號，請到訂單管理處理），訂單不動', ap.status === 409 && ap.json.error.code === 'ALREADY_ORDERED'
+      && ap.json.error.details.order_id === uo.order_id && new RegExp(uo.order_id).test(ap.json.error.message)
+      && (await api('GET', `/api/v1/orders/detail?order_id=${uo.order_id}`, { token: owner })).json.data.items.length === 1, ap.json);
+    const rj = await api('POST', '/api/v1/cart-cancels/decide', { token: owner, body: { cart_id: u.cart_id, action: 'reject', note: '已經在訂單裡了，請私訊我' } });
+    check('已經進訂單的申請可以拒絕', rj.status === 200 && rj.json.data.cancel_status === 'rejected', rj.json);
+
+    // 已付款／已開對帳單的訂單金額鎖定（周小姐綵排：HB2612-001 刷卡付款了還能「修改報價」）
+    const mkQuoted = async (name) => {
+      const id = (await B('POST', '/api/v1/cart/add-text', { body: { name, qty: 1, jpy_taxed: 1000 } })).json.data.cart_id;
+      await B('POST', '/api/v1/cart/confirm', { body: { cart_ids: [id] } });
+      const o = (await B('POST', '/api/v1/orders/checkout', { body: { cart_ids: [id], pickup: { type: 'cvs' }, invoice: { type: 'carrier' } } })).json.data;
+      const d = (await api('GET', `/api/v1/orders/detail?order_id=${o.order_id}`, { token: owner })).json.data;
+      await api('POST', '/api/v1/orders/quote', { token: owner, body: { order_id: o.order_id, items: d.items.map((i) => ({ item_id: i.item_id, unit_price_twd: 400 })) } });
+      return (await api('GET', `/api/v1/orders/detail?order_id=${o.order_id}`, { token: owner })).json.data;
+    };
+    const requote = (o, price) => api('POST', '/api/v1/orders/quote', { token: owner, body: { order_id: o.order_id, items: o.items.map((i) => ({ item_id: i.item_id, unit_price_twd: price })) } });
+    const free = await mkQuoted('1221 鎖定 還沒開單');
+    const okq = await requote(free, 450);
+    check('還沒開對帳單、還沒付款 → 照舊可以改價（amount_lock = null）', okq.status === 200 && free.amount_lock === null, okq.json);
+    const billed0 = await mkQuoted('1221 鎖定 已開對帳單');
+    const stmt = (await B('POST', '/api/v1/statements/early', {})).json.data;
+    const billed = (await api('GET', `/api/v1/orders/detail?order_id=${billed0.order_id}`, { token: owner })).json.data;
+    check('（前置）客人提前結帳 → 這張單進了對帳單、還沒付款', stmt && billed.statement_id === stmt.statement_id && !billed.paid, [stmt, billed.statement_id]);
+    const bq = await requote(billed, 450);
+    check('已開對帳單（還沒付款）→ 改價 409 ORDER_BILLED', bq.status === 409 && bq.json.error.code === 'ORDER_BILLED' && /對帳單/.test(bq.json.error.message), bq.json);
+    const paid = await mkQuoted('1221 鎖定 已付款');
+    await sqlq("UPDATE orders SET payment_status = '已核對', paid_at = now() WHERE order_id = $1", [paid.order_id]);
+    const pq = await requote(paid, 450);
+    check('已付款 → 改價 409 ORDER_PAID「這張訂單已經付款，不能再改價」', pq.status === 409 && pq.json.error.code === 'ORDER_PAID' && /已經付款/.test(pq.json.error.message), pq.json);
+    const ps = await api('POST', '/api/v1/orders/split', { token: owner, body: { order_id: paid.order_id, items: [{ item_id: paid.items[0].item_id, qty: 1 }] } });
+    const bs = await api('POST', '/api/v1/orders/split', { token: owner, body: { order_id: billed.order_id, items: [{ item_id: billed.items[0].item_id, qty: 1 }] } });
+    check('拆單也一樣擋：已付款 ORDER_PAID、已開對帳單 ORDER_BILLED', ps.json.error?.code === 'ORDER_PAID' && bs.json.error?.code === 'ORDER_BILLED', [ps.json, bs.json]);
+    const pd = (await api('GET', `/api/v1/orders/detail?order_id=${paid.order_id}`, { token: owner })).json.data;
+    const bd = (await api('GET', `/api/v1/orders/detail?order_id=${billed.order_id}`, { token: owner })).json.data;
+    check('訂單明細帶 amount_lock（後台用來藏掉「修改報價／拆單」並顯示原因）', pd.amount_lock?.code === 'ORDER_PAID' && /已付款/.test(pd.amount_lock.reason)
+      && bd.amount_lock?.code === 'ORDER_BILLED' && bd.amount_lock.reason.includes(stmt.statement_id), [pd.amount_lock, bd.amount_lock]);
     }
 
     // 「還沒開團」只會發生在全新的資料庫（示範資料一定有團），所以另開一個空的資料庫測。
