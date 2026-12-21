@@ -311,8 +311,11 @@ async function createOne(unit, s, creds, actor) {
   // 冪等鎖：同一張單同時按兩次「建立寄件單」，第二個改不到 → ALREADY_CREATED，不會打兩次綠界
   try {
     await db.tx(async () => {
+      // SKIP LOCKED：別的請求正在認領同一張單 → 直接當 0 筆（ALREADY_CREATED），不排隊等對方
       const claimed = await db.run(
-        `UPDATE orders SET logistics_id = ? WHERE order_id = ANY(?::text[]) AND logistics_id IS NULL AND status = ?`,
+        `UPDATE orders SET logistics_id = ? WHERE order_id IN (
+           SELECT order_id FROM orders WHERE order_id = ANY(?::text[]) AND logistics_id IS NULL AND status = ?
+              FOR UPDATE SKIP LOCKED)`,
         logisticsId, ids, STATUS.ARRIVED);
       if (Number(claimed.changes) !== ids.length) throw err('ALREADY_CREATED', `${ids.join('、')} 已經建過寄件單了（或狀態剛剛變了）`, 409);
       await db.run(

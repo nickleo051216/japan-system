@@ -67,6 +67,8 @@ const envFor = (databaseUrl) => ({
   PORT: String(PORT),
   DATABASE_URL: databaseUrl,
   DB_POOL_MAX: '1',
+  // harness 一次只服務一條連線；伺服器閒置的連線 200ms 就還，測試直連資料庫（sqlq）才不用排隊等 10 秒
+  DB_IDLE_MS: '200',
   QR_SIGNING_KEY: 'smoke-test-signing-key',
   SESSION_SIGNING_KEY: 'smoke-test-session-key',
   ADMIN_LOGIN_PASSWORD: 'smoke-admin-password-0123456789',
