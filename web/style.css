@@ -66,11 +66,36 @@ button, input, select, textarea { font: inherit; color: inherit; }
   background: rgba(251,244,232,.92); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--line);
 }
+.pill-wrap { position: relative; max-width: 1240px; margin: 0 auto; }
 .pill-track {
-  display: flex; gap: 6px; overflow-x: auto; max-width: 1240px; margin: 0 auto; padding: 8px 24px 10px;
-  scrollbar-width: none; -webkit-overflow-scrolling: touch;
+  position: relative;   /* 讓 .pill 的 offsetLeft 以頁籤列為準（目前頁籤置中用） */
+  display: flex; gap: 6px; overflow-x: auto; padding: 8px 24px 10px;
+  scrollbar-width: none; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain;
 }
 .pill-track::-webkit-scrollbar { display: none; }
+.pill-track.dragging { cursor: grabbing; user-select: none; }
+.pill-track.dragging .pill { pointer-events: none; }
+/* 兩端淡出：左右還有頁籤時才出現，讓人看得出還能滑（2026-12-21） */
+.pill-wrap::before, .pill-wrap::after {
+  content: ''; position: absolute; top: 0; bottom: 0; width: 44px; pointer-events: none; z-index: 1;
+  opacity: 0; transition: opacity .15s;
+}
+.pill-wrap::before { left: 0; background: linear-gradient(to right, rgba(251,244,232,1), rgba(251,244,232,0)); }
+.pill-wrap::after { right: 0; background: linear-gradient(to left, rgba(251,244,232,1), rgba(251,244,232,0)); }
+.pill-wrap.can-left::before, .pill-wrap.can-right::after { opacity: 1; }
+/* ‹ › 箭頭：只有滑鼠（pointer:fine）才顯示；手機維持手指滑 */
+.pill-arrow {
+  display: none; position: absolute; top: 50%; transform: translateY(-50%); z-index: 2;
+  width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--line); background: #fff; color: var(--ink);
+  font-size: 22px; line-height: 1; cursor: pointer; box-shadow: 0 2px 8px rgba(60,40,20,.12); padding: 0 0 3px;
+}
+.pill-arrow.left { left: 6px; }
+.pill-arrow.right { right: 6px; }
+.pill-arrow:hover { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+@media (pointer: fine) {
+  .pill-wrap.can-left .pill-arrow.left, .pill-wrap.can-right .pill-arrow.right { display: grid; place-items: center; }
+  .pill-track { cursor: grab; }
+}
 .pill {
   flex: none; padding: 7px 14px; border-radius: 999px; font-size: 13.5px; font-weight: 650; text-decoration: none; white-space: nowrap;
   background: rgba(255,255,255,.75); border: 1px solid var(--line); color: var(--ink);
