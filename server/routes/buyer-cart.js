@@ -761,7 +761,7 @@ async function claimWishJobs(n) {
   return storage.resolve(rows.map((w) => ({
     kind: 'wish', wish_id: w.wish_id, line_user_id: w.line_user_id, file_name: w.file_name,
     image_url: w.picture, name: w.item_name, created_at: w.wished_at, ocr_attempts: attempts.get(w.wish_id),
-  })), 'image_url');
+  })), 'image_url', storage.JOB_SIGN_TTL);
 }
 
 post('/api/v1/ocr/pending', async ({ body, req }) => {
@@ -779,7 +779,7 @@ post('/api/v1/ocr/pending', async ({ body, req }) => {
       RETURNING cart_id, line_user_id, file_name, image_url, name, created_at, ocr_attempts`,
     OCR_MAX_ATTEMPTS, String(OCR_LEASE_MINUTES), n);
   // 給 n8n 的是 15 分鐘就失效的簽名網址，不是永久連結。
-  const jobs = await storage.resolve(res.rows.map((r) => ({ kind: 'cart', ...r })), 'image_url');
+  const jobs = await storage.resolve(res.rows.map((r) => ({ kind: 'cart', ...r })), 'image_url', storage.JOB_SIGN_TTL);
   // 購物車優先（客人在等），再來是店主正在上架的照片（017），剩下的名額才給許願。
   // 舊版流程不認得上架照片，所以要 n8n 帶 include_listings: true 才給。
   if (body && body.include_listings === true) jobs.push(...await require('./listings').claimListingJobs(n - jobs.length));

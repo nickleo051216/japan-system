@@ -18,6 +18,8 @@ const json = (status, body) =>
 globalThis.fetch = async (url, opts = {}) => {
   if (String(url) !== VERIFY_URL) return realFetch(url, opts);
   const form = new URLSearchParams(String(opts.body || ''));
+  // 過期的假 token：mock-expired:<任何東西> → 跟 LINE 一樣回 400「IdToken expired.」
+  if (/^mock-expired:/.test(form.get('id_token') || '')) return json(400, { error: 'invalid_request', error_description: 'IdToken expired.' });
   const m = /^mock-idtoken:(U\w+)(?::(.*))?$/.exec(form.get('id_token') || '');
   if (!m || form.get('client_id') !== process.env.LINE_LOGIN_CHANNEL_ID) {
     return json(400, { error: 'invalid_request', error_description: 'Invalid IdToken.' });

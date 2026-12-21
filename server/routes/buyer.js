@@ -126,7 +126,10 @@ const statementShape = (s) => ({
 /** 訂單附品項、狀態紀錄、出貨紀錄。只給這位客人自己的單。 */
 async function orderShape(row) {
   const [items, log, shipments] = await Promise.all([
-    db.all('SELECT * FROM order_items WHERE order_id = ? ORDER BY item_id', row.order_id),
+    // 2026-12-21：items 多 image_url（型錄照片優先，沒有就用客人拍照下單的照片），簽成 12 小時的網址。
+    db.all(`SELECT oi.*, coalesce(p.image_url, oi.source_image_url) AS image_url
+              FROM order_items oi LEFT JOIN products p ON p.sku = oi.sku
+             WHERE oi.order_id = ? ORDER BY oi.item_id`, row.order_id).then((r) => storage.resolve(r, 'image_url')),
     db.all(`SELECT to_status, ts FROM order_status_log
               WHERE order_id = ? ORDER BY ts, log_id`, row.order_id),
     db.all(`SELECT shipment_id, carrier, tracking_no, shipped_at, eta
@@ -145,7 +148,7 @@ async function orderShape(row) {
     items: items.map((i) => ({
       item_id: i.item_id, name: i.name, qty: i.qty, jpy_taxed: num(i.jpy_taxed),
       unit_price_twd: num(i.unit_price_twd), item_status: i.item_status, source: i.source,
-      size: i.size || null,
+      size: i.size || null, image_url: i.image_url || null,
     })),
     status_log: log.map((l) => ({ to_status: l.to_status, ts: l.ts })),
     shipments: shipments.map((s) => ({
