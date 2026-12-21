@@ -48,8 +48,9 @@ function resolve(member, input) {
   if (type === 'home') {
     const given = clip(input.addr, 200);
     const addr = given || clip(m.home_addr, 200);
-    // 宅配的收件人要是真的收件人：只認帶來的 recipient 或會員資料的收件人姓名，不拿 LINE 暱稱充數
-    const homeRecipient = clip(input.recipient, 30) || clip(m.recipient_name, 30);
+    // 2026-12-21（QA A2）：照前台的說法「收件人沒填就用 LINE 名稱」：帶來的 → 會員資料的收件人 → LINE 顯示名稱 → 暱稱。
+    // 只有手機和地址是必填（以前收件人空白就 PICKUP_INCOMPLETE，宅配單送不出去）。
+    const homeRecipient = recipient;
     const phoneRaw = input.phone !== undefined && input.phone !== null && String(input.phone).trim() ? input.phone : m.phone;
     const phone = normPhone(phoneRaw);
     const missing = [];
@@ -75,7 +76,8 @@ function resolve(member, input) {
     from_default: !givenStore,
   };
   if (!out.store_name) {
-    throw bad('PICKUP_INCOMPLETE', givenStore ? '超商取貨要有門市名稱' : '超商取貨要選門市（會員資料裡也還沒有預設門市）', { missing: ['store_name'] });
+    // details.missing 的名稱統一：recipient、phone、addr、store（2026-12-21 前台 #33 對齊）
+    throw bad('PICKUP_INCOMPLETE', givenStore ? '超商取貨要有門市名稱' : '超商取貨要選門市（會員資料裡也還沒有預設門市）', { missing: ['store'] });
   }
   return out;
 }

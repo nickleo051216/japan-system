@@ -20,8 +20,32 @@ const OWNER_NOTIF_LINK = {
   cart_cancel: '#/board?f=cancel',
   out_of_stock: '#/board?f=issue',
   partial: '#/board?f=issue',
+  ecpay_issue: '#/statements',      // QA Y8：綠界金額對不上、重複付款
+  notify_failed: null,              // LINE 發不出去：後台沒有對應的頁面，只顯示不連
 };
-const ownerNotifLink = (kind) => OWNER_NOTIF_LINK[kind] || '#/board?f=issue';
+const ownerNotifLink = (kind) => (kind in OWNER_NOTIF_LINK ? OWNER_NOTIF_LINK[kind] : '#/board?f=issue');
+
+/** 後台每一頁要的權限（跟 web/app.js 的 ROUTES 一樣）。看不到的頁面，首頁就不給連結（點了只會被彈回總覽）。 */
+const ROUTE_CAP = {
+  dashboard: 'order.read', shop: 'broadcast', helper: 'procurement.write', board: 'procurement.read', wishes: 'order.read',
+  'wish-rank': 'order.read', 'ship-requests': 'order.read', statements: 'payment.reconcile', costs: 'order.read.cost',
+  orders: 'order.read', packing: 'shipment.write', labels: 'shipment.write', scan: 'shipment.write', logistics: 'shipment.write',
+  catalog: 'order.read', expense: 'procurement.write', members: 'settings.write', settings: 'order.read', payments: 'settings.write',
+  audit: 'audit.read',
+};
+function linkFor(actor, link) {
+  if (!link) return null;
+  const [path, qs = ''] = String(link).replace(/^#\//, '').split('?');
+  if (!ROUTE_CAP[path] || !auth.can(actor, ROUTE_CAP[path])) return null;
+  const q = new URLSearchParams(qs);
+  if (path === 'board' && q.get('f') === 'cancel' && actor.role !== 'owner') return null;   // 取消申請分頁只有店主
+  if (path === 'helper' && q.get('tab') === '請款審核' && !auth.can(actor, 'payment.reconcile')) return null;
+  return link;
+}
+function overviewFor(actor, ov) {
+  const map = (obj) => Object.fromEntries(Object.entries(obj || {}).map(([k, v]) => [k, v && typeof v === 'object' && 'link' in v ? { ...v, link: linkFor(actor, v.link) } : v]));
+  return { ...ov, tiles: map(ov.tiles), action: map(ov.action) };
+}
 
 // F-22 營運儀表板
 get('/api/v1/dashboard/summary', async ({ actor, query }) => {
@@ -41,16 +65,17 @@ get('/api/v1/dashboard/summary', async ({ actor, query }) => {
   }
 
   const lines = await db.all(
-    `SELECT oi.sku, oi.qty, oi.unit_price_twd, p.name_zh FROM order_items oi
+    // 2026-12-21（QA Y9）：LEFT JOIN —— 沒有貨號的品項（文字、拍照、許願）以前整筆不見，營收和「未算成本」都少算
+    `SELECT oi.sku, oi.qty, oi.unit_price_twd, coalesce(p.name_zh, oi.name) AS name_zh FROM order_items oi
        JOIN orders o ON o.order_id = oi.order_id
-       JOIN products p ON p.sku = oi.sku
+       LEFT JOIN products p ON p.sku = oi.sku
       WHERE o.batch = ? AND o.status IN (${placeholders})`, batch, ...ACTIVE);
 
   let costedRevenue = 0, costedCost = 0, uncostedRevenue = 0;
   const perSku = new Map();
   for (const l of lines) {
     const lineRevenue = l.qty * l.unit_price_twd;
-    const unitCost = costBySku.get(l.sku);
+    const unitCost = l.sku ? costBySku.get(l.sku) : null;
     if (unitCost == null) { uncostedRevenue += lineRevenue; continue; }
     const lineCost = l.qty * unitCost;
     costedRevenue += lineRevenue;
@@ -82,7 +107,8 @@ get('/api/v1/dashboard/summary', async ({ actor, query }) => {
   const unpaidCount = orders.filter((o) => !o.paid).length;
   if (unpaidCount) todo.push({ urgency: 2, kind: 'unpaid', title: `${unpaidCount} 張訂單待收款`, body: `未收款 ${ntw(unpaid)}`,
     link: '#/orders?unpaid=1' + (batch ? '&batch=' + encodeURIComponent(batch) : '') });
-  const toShip = orders.filter((o) => o.status === STATUS.ARRIVED).length;
+  // 2026-12-21（QA O10）：待出貨不分團（跟數字格、理貨頁一樣，理貨頁本來就列全部團的已到貨）
+  const toShip = Number((await db.one("SELECT count(*) AS n FROM orders WHERE status = '已到貨'")).n);
   if (toShip) todo.push({ urgency: 3, kind: 'to_ship', title: `${toShip} 張訂單待出貨`, body: '可列印標籤後掃碼核對', link: '#/packing' });
   if (uncostedRevenue > 0) todo.push({ urgency: 4, kind: 'uncosted', title: '尚有品項未登錄成本', body: `對應營收 ${ntw(uncostedRevenue)} 未計入毛利（拍收據記進價）`, link: '#/expense' });
   // 許願：等報價、等審核上牆。周小姐每天要看的兩件事，放進「今天要處理」。
@@ -181,12 +207,16 @@ get('/api/v1/dashboard/summary', async ({ actor, query }) => {
     margin_basis_revenue_twd: money.round2(costedRevenue),
     uncosted_revenue_twd: money.round2(uncostedRevenue),
     ranking,
-    todo,
+    // 2026-12-21（QA A7／Y4）：連結依角色 —— 看不到的頁面不給連結；看不到金額的角色，待辦說明裡的金額拿掉。
+    todo: todo.map((t) => ({ ...t, link: linkFor(actor, t.link),
+      body: !auth.can(actor, 'order.read.price') && /NT\$/.test(t.body || '') ? null : t.body,
+      title: !auth.can(actor, 'order.read.price') ? String(t.title).replace(/[，,]?\s*(已自動報價\s*)?NT\$[\d,]+/g, '') : t.title }))
+      .filter((t) => !(t.kind === 'cart_cancel' && actor.role !== 'owner')),
     // 自動結算燈號（店主才有；其他角色是 null）
     auto_statement: autoStatement,
     // AI 拍照辨識燈號（店主才有）
     ai_ocr: aiOcr,
-    overview,
+    overview: overviewFor(actor, overview),
     // 「開啟客人頁 ↗」：買家 LIFF 網址（不是機密，本來就印在 LINE 訊息裡）
     buyer_url: config.buyerLiffUrl,
   };
@@ -195,6 +225,9 @@ get('/api/v1/dashboard/summary', async ({ actor, query }) => {
 
 post('/api/v1/notifications/read', async ({ actor, body }) => {
   auth.requireCap(actor, 'order.read');
+  // 2026-12-21（QA Y7）：店主的通知只有店主能標成已讀（小幫手、理貨按了，店主就看不到了）
+  const n = await db.one('SELECT audience FROM notifications WHERE notif_id = ?', String(body.notif_id ?? ''));
+  if (n && n.audience === 'owner' && actor.role !== 'owner') throw Object.assign(new Error('只有店主能標成處理過'), { code: 'OWNER_ONLY', status: 403 });
   await db.run('UPDATE notifications SET read_at = ? WHERE notif_id = ?', now(), body.notif_id);
   return ok({ notif_id: body.notif_id });
 });
@@ -272,10 +305,8 @@ async function overviewNumbers(batch, batchRow, actor) {
     `SELECT count(*) AS n FROM wish_votes v JOIN wishlist w ON w.wish_id = v.wish_id WHERE w.wall_status = 'public'`)).n);
   const openBroadcasts = Number((await db.one(
     'SELECT count(*) AS n FROM broadcast WHERE remaining > 0 AND (deadline_at IS NULL OR deadline_at > now())')).n);
-  const issueKinds = await db.all("SELECT kind, count(*) AS n FROM notifications WHERE audience = 'owner' AND read_at IS NULL GROUP BY kind");
-  const issues = issueKinds.reduce((s, r) => s + Number(r.n), 0);
-  // 2026-12-21：只有取消申請 → 直接到取消申請；有缺貨／部分買到 → 到採買清單的「缺貨・部分」
-  const issuesLink = issueKinds.length && issueKinds.every((r) => r.kind === 'cart_cancel') ? '#/board?f=cancel' : '#/board?f=issue';
+  // 2026-12-21（QA O10／A16）：「待處理問題」= 這一團採買清單上缺貨・部分買到的列數，點進去 f=issue 看到的就是這幾列
+  // （取消申請另外在「今天要處理」，不算在這裡）。
   const procIssues = batch ? Number((await db.one(
     "SELECT count(*) AS n FROM procurements WHERE batch = ? AND state IN ('partial','out_of_stock')", batch)).n) : 0;
   let claims = null;
@@ -286,7 +317,10 @@ async function overviewNumbers(batch, batchRow, actor) {
       claims = { pending: Number(c.pending), to_pay: Number(c.to_pay) };
     } catch { /* 015 還沒跑 */ }
   }
-  const arriving = shippedRecent + backSoon;
+  // 2026-12-21（QA O10）：「即將到貨」= 7 天內寄出、還在路上的單（點進去是同一個條件）。
+  // 「這一團快回台」以前也加進來，但點進去的清單沒有它們，數字永遠對不上 → 拿掉。
+  void backSoon;
+  const arriving = shippedRecent;
   const q = (v) => encodeURIComponent(v);
   return {
     tiles: {
@@ -295,15 +329,15 @@ async function overviewNumbers(batch, batchRow, actor) {
       to_ship: { n: Number(o.to_ship), link: '#/packing' },
       payment_info: { n: Number(st.to_check), link: '#/statements?status=' + q('待官方確認') },
       active_orders: { n: Number(o.active), link: '#/orders?status=' + q('待確認,已報價,已到貨,已出貨') + (batch ? '&batch=' + q(batch) : '') },
-      arriving_7d: { n: arriving, link: '#/orders?status=' + q('已出貨') },
-      open_issues: { n: issues, link: issuesLink },
+      arriving_7d: { n: arriving, link: '#/orders?status=' + q('已出貨') + '&shipped_within=7' },
+      open_issues: { n: procIssues, link: '#/board?f=issue' + (batch ? '&batch=' + q(batch) : '') },
     },
     action: {
       pending: { n: Number(o.pending), link: '#/orders?status=' + q('待確認') },
-      overdue: { n: Number(st.overdue), link: '#/statements?status=' + q('待付款') },
-      arriving: { n: arriving, link: '#/orders?status=' + q('已出貨') },
-      // 缺貨的訂單在訂單管理；這一團缺貨・部分買到的採買列在採買清單。哪邊有就先去哪邊。
-      delayed: { n: Number(o.oos) + procIssues, link: procIssues ? '#/board?f=issue' : '#/orders?status=' + q('缺貨') },
+      overdue: { n: Number(st.overdue), link: '#/statements?status=' + q('待付款') + '&overdue=1' },
+      arriving: { n: arriving, link: '#/orders?status=' + q('已出貨') + '&shipped_within=7' },
+      // 2026-12-21（QA O10）：缺貨的訂單（全部）；採買清單的缺貨・部分在「待處理問題」那一格
+      delayed: { n: Number(o.oos), link: '#/orders?status=' + q('缺貨') },
     },
     helper_claims: claims,
     payment_deadline_days: deadlineDays,

@@ -79,6 +79,8 @@ async function claim(limit = 20) {
 async function report({ notifId, ok: sent, error = null, lineResponse = null }) {
   const row = await db.one('SELECT * FROM notification_outbox WHERE notif_id = ?', notifId);
   if (!row) return null;
+  // 2026-12-21（QA O3）：已經送出的不能再被改成失敗（不然會排重送，客人收到兩次 LINE）。
+  if (row.status === 'sent') return { notif_id: notifId, status: 'sent', ignored: !sent };
 
   if (sent) {
     await db.run("UPDATE notification_outbox SET status = 'sent', sent_at = ?, last_error = NULL WHERE notif_id = ?", now(), notifId);
@@ -91,12 +93,14 @@ async function report({ notifId, ok: sent, error = null, lineResponse = null }) 
   const giveUp = row.attempts >= MAX_ATTEMPTS;
   const wait = BACKOFF_MINUTES[Math.min(row.attempts, BACKOFF_MINUTES.length) - 1] || BACKOFF_MINUTES[0];
 
-  await db.run(
+  // 只有「正在送（sending）」的才接受失敗回報 —— 同一則重複回報失敗，不會重複排重送、重複通知店主。
+  const upd = await db.run(
     `UPDATE notification_outbox
         SET status = 'failed', last_error = ?,
             next_retry_at = now() + (? || ' minutes')::interval
-      WHERE notif_id = ?`,
+      WHERE notif_id = ? AND status = 'sending'`,
     detail, String(giveUp ? 0 : wait), notifId);
+  if (Number(upd.changes) !== 1) return { notif_id: notifId, status: row.status, ignored: true };
 
   if (giveUp) {
     await db.run(
