@@ -1,5 +1,6 @@
 'use strict';
 const db = require('../lib/db');
+const orderLock = require('../lib/order-lock');
 const { get, post, ok } = require('../lib/http');
 const auth = require('../lib/auth');
 const audit = require('../lib/audit');
@@ -101,6 +102,8 @@ get('/api/v1/orders/detail', async ({ actor, query }) => {
     status_log: await db.all('SELECT * FROM order_status_log WHERE order_id = ? ORDER BY ts', order.order_id),
     // v1.8：這位客人的結帳偏好（付款方式、取貨方式、發票、特殊備註）；沒設是 null。
     customer_prefs: checkoutPrefs.forOwner(memberRow),
+    // 2026-12-21：已付款／已開對帳單 → 金額鎖定（後台不顯示「報價／修改報價」「拆單」，改成灰字說明）
+    amount_lock: orderLock.lockOf(order),
   };
   return ok(auth.redact(actor, data));
 });
@@ -115,6 +118,8 @@ post('/api/v1/orders/split', async ({ actor, body }) => {
     await audit.record({ actor: actor.line_user_id, action: 'order.split', target: parent.order_id, detail: { status: parent.status }, result: 'blocked' });
     throw err('ILLEGAL_STATE', `狀態為「${parent.status}」的訂單不可拆分`, 409);
   }
+  // 2026-12-21：已付款／已開對帳單的訂單不能拆（拆出來的子單金額不在對帳單裡）
+  orderLock.assertAmountEditable(parent);
   const picks = Array.isArray(body.items) ? body.items.filter((i) => Number(i.qty) > 0) : [];
   if (!picks.length) throw err('EMPTY_SPLIT', '請至少選擇一項要拆出的品項');
 

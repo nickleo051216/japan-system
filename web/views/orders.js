@@ -107,11 +107,16 @@ export async function render(root, ctx) {
       h('td', { class: 'tiny muted' }, l.reason || ''))))));
 
     const actions = [];
-    if (session.can('order.write') && ['待確認', '已報價'].includes(o.status)) {
+    // 2026-12-21：已付款／已開對帳單的訂單金額鎖定，不給改價和拆單，改成一行灰字說明
+    const locked = o.amount_lock;
+    if (locked && session.can('order.write') && ['待確認', '已報價'].includes(o.status)) {
+      body.append(h('div', { class: 'small muted', style: 'margin-top:12px' }, `🔒 ${locked.reason}，不能改價或拆單。`));
+    }
+    if (!locked && session.can('order.write') && ['待確認', '已報價'].includes(o.status)) {
       actions.push({ label: o.status === '待確認' ? '報價' : '修改報價', primary: o.status === '待確認',
         onClick: (close) => { close(); quoteDialog(o); } });
     }
-    if (session.can('order.write') && session.member.role === 'owner' && o.status === '已報價') {
+    if (!locked && session.can('order.write') && session.member.role === 'owner' && o.status === '已報價') {
       actions.push({ label: '拆單', onClick: (close) => { close(); splitDialog(o); } });
     }
     if (session.can('shipment.write') && o.status === '已到貨') {
