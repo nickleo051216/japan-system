@@ -129,7 +129,7 @@ async function memberOf(memberNo) {
 }
 
 /** 這位客人還能加品項的訂單：待確認或已報價、還沒出對帳單、還沒付款。 */
-const OPEN_ORDER_SQL = `line_user_id = ? AND status IN ('待確認','已報價') AND statement_id IS NULL AND payment_status = '待付款'`;
+const OPEN_ORDER_SQL = `line_user_id = ? AND status IN ('待確認','已報價','已購買') AND statement_id IS NULL AND payment_status = '待付款'`;
 // 這段 SQL 也用在 FROM orders o 的查詢：欄位名稱沒有和其他表重複，不加 o. 也不會混淆。
 
 get('/api/v1/purchase/orders', async ({ actor, query }) => {
@@ -188,7 +188,7 @@ post('/api/v1/purchase/record', async ({ actor, body }) => {
     if (body.order_id) {
       const o = await db.one(`SELECT * FROM orders WHERE order_id = ? AND ${OPEN_ORDER_SQL} FOR UPDATE`, String(body.order_id), m.line_user_id);
       if (!o) throw err('ORDER_LOCKED', '這張訂單已經出了對帳單、付款或出貨，不能再加。請改成「新增一筆到購物車」', 409);
-      if (o.status === STATUS.QUOTED && !(priceTwd > 0)) throw err('BAD_PRICE', '這張訂單已經報價了，請填台幣售價');
+      if ([STATUS.QUOTED, STATUS.BOUGHT].includes(o.status) && !(priceTwd > 0)) throw err('BAD_PRICE', '這張訂單已經報價了，請填台幣售價');
       // 不掛 sku：這件已經買到了，掛 sku 會被現場採購看板當成「還要買」再算一次需求。
       await db.run(
         `INSERT INTO order_items (item_id, order_id, sku, name, qty, unit_price_twd, item_status, source, source_image_url)

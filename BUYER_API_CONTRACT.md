@@ -108,7 +108,7 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 
 ### Order
 ```json
-{ "order_id": "ORD-…", "batch": "T-260913", "status": "待確認|已報價|已到貨|已出貨|已送達|缺貨|已取消",
+{ "order_id": "ORD-…", "batch": "T-260913", "status": "待確認|已報價|已購買|已到貨|已出貨|已送達|缺貨|已取消",
   "payment_status": "待付款|待官方確認|已核對", "paid": false,
   "total_twd": 1940, "ship_fee_twd": 70, "split_shipped": false, "statement_id": null,
   "ship_group_id": null, "parent_order_id": null,
@@ -118,6 +118,11 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
   "status_log": [ { "to_status": "待確認", "ts": "…" } ],
   "shipments": [ { "shipment_id": "…", "carrier": "tcat|cvs711|cvsfami", "tracking_no": "…", "shipped_at": "…", "eta": "…" } ] }
 ```
+
+訂單進度（v2.5，028）：`待確認`（等店家報價）→ `已報價`（報好價、等採買）→ **`已購買`**（全部品項在日本買到了，還沒回台灣）→ `已到貨`（回到台灣，等出貨）→ `已出貨` → `已送達`。另有終點 `缺貨`、`已取消`。
+- `已購買` 是自動的：整張單的品項都買到時由後端轉。`已到貨` 改成店家回台後手動標記（以前買齊就直接變已到貨）。
+- 028 還沒在正式庫執行前，後端照舊直接轉 `已到貨`，所以前台兩種都要能顯示。
+- 品項的 `item_status` 不變：買到了仍是 `已到貨`（指「這一項買到了」），看整張單在哪裡請看訂單的 `status`。
 
 ### Statement
 ```json
@@ -305,7 +310,7 @@ LIFF 買家前台（獨立 repo `japan-front-end-system`）與 japan-system 後�
 （v1.6 起建議改用第 30 項拆單申請：店主核准後真的拆出子訂單、產生出貨單。這支保留相容。）
 
 ### 30. `POST /ship-requests/create`（v1.6 併單／拆單）
-- 併單 `{ kind:"merge", order_ids:[…2～10 張], ship_to_order_id?, note? }`：都要是自己的、「已報價」或「已到貨」、還沒在出貨單裡。
+- 併單 `{ kind:"merge", order_ids:[…2～10 張], ship_to_order_id?, note? }`：都要是自己的、「已報價」、「已購買」（v2.5）或「已到貨」、還沒在出貨單裡。
   `ship_to_order_id` 是寄送地址用哪一張（預設第一張），回傳的 `order_ids` 會把它排第一。
 - 拆單 `{ kind:"split", order_id, item_ids?, note? }`：訂單「已報價」、挑的品項都「已到貨」、至少留一項之後寄；不帶 `item_ids` = 已到貨的全部先寄。
 - **寄送方式（v1.7，兩種申請都可以帶，選填）** `pickup`：
@@ -361,6 +366,8 @@ InboxItem：`{ notif_id, kind, title, text, body, path, order_id, statement_id, 
   | `shipped` 出貨、`ship_request` 出貨申請 | `orders` |
   | `wish_broadcast` 許願開喊單 | `live` |
   | `bought` 小幫手買到了 | 加進訂單 → `orders`；放進購物車 → `cart` |
+  | `bought` 訂單在日本買齊了（v2.5，028）：「你訂的〇〇已經在日本買到囉，回台後會再通知你」 | `orders` |
+  | `arrived` 訂單到台灣了（v2.5，028） | `orders` |
   | `wish_auto` 許願預算自動處理（v1.8） | 自動保留 → `cart`；略過／在中間 → `wish` |
   | `payment_reminder` 逾期付款提醒（v1.8） | `stmt` |
 - 資料來源就是 LINE 通知佇列：LINE 沒送達也看得到
@@ -460,6 +467,17 @@ BASE=https://<部署網址>/api/v1 node scripts/buyer-contract.test.js
 **47/47 通過 = 前台可直接接上。**
 
 ---
+
+## 4.1 v2.5 第 3 輪（2026-12-21，訂單「已購買」階段；028）
+
+| # | 變更 | 端點 |
+|---|---|---|
+| 1 | **訂單 `status` 多一種 `已購買`**：全部品項在日本買到了、還沒回台灣。進度：待確認 → 已報價 → 已購買 → 已到貨 → 已出貨 → 已送達（見 §3 Order） | 19、20 |
+| 2 | 轉「已購買」時 LINE 通知（`bought`，`path=orders`）；店家標記到台灣時 LINE 通知（`arrived`，`path=orders`） | 34 |
+| 3 | `GET /statements/list` 的 `unbilled`、提前結帳（41）、自動結算都算進「已購買」的單 | 24、41 |
+| 4 | 出貨申請併單（30）：「已購買」的單也可以併；拆單（30）：「已購買」回 `409 NOT_SPLITTABLE`「商品都買到了，回台後會一起寄，不用拆」 | 30 |
+
+前台要做：訂單狀態標籤、篩選、進度條加上「已購買」（建議文案：「已在日本買到，等回台灣」）。沒有新端點、沒有新欄位。
 
 ## 4.3 v2.3 第 2 輪（2026-12-20，上傳鎖定＋許願池改版；027）
 

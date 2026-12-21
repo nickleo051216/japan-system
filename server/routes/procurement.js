@@ -11,6 +11,8 @@ const money = require('../lib/money');
 const config = require('../lib/config');
 const storage = require('../lib/storage');
 const procKey = require('../lib/proc-key');
+const schema = require('../lib/schema');
+const customerNotify = require('../lib/customer-notify');
 
 const err = (code, message, status = 400) => Object.assign(new Error(message), { code, status });
 
@@ -227,20 +229,30 @@ post('/api/v1/procurement/result', async ({ actor, body }) => {
 });
 
 /**
- * Push order status forward as procurement completes. 已報價 → 已到貨 only once
- * every line of the order is bought; there is no partial-arrival status in the
- * 實際營運 state machine, so a半買到 order simply stays 已報價.
+ * Push order status forward as procurement completes. 已報價 → 已購買 only once
+ * every line of the order is bought; a半買到 order simply stays 已報價.
+ *
+ * 2026-12-21（028）：以前這裡直接轉「已到貨」，但東西其實還在日本。改成「已購買」，
+ * 回台後由店主或小幫手按「標記已到貨」（/orders/mark-arrived）。028 還沒在正式庫跑之前，
+ * 資料庫不認得「已購買」，就照舊轉「已到貨」。
  */
 async function refreshOrderProgress(batch, actorId) {
-  const orders = await db.all('SELECT order_id, status FROM orders WHERE batch = ? AND status = ?', batch, STATUS.QUOTED);
+  const orders = await db.all('SELECT * FROM orders WHERE batch = ? AND status = ?', batch, STATUS.QUOTED);
+  if (!orders.length) return;
   const match = await procKey.matchSql('pr', 'oi');
+  const bought = await schema.hasBoughtStage();
   for (const o of orders) {
     const rows = await db.all(
-      `SELECT pr.state FROM order_items oi LEFT JOIN procurements pr ON ${match} AND pr.batch = ?
+      `SELECT pr.state, oi.name FROM order_items oi LEFT JOIN procurements pr ON ${match} AND pr.batch = ?
         WHERE oi.order_id = ?`, batch, o.order_id);
     if (!rows.length) continue;
     if (rows.every((r) => r.state === 'got')) {
-      await transition(o.order_id, STATUS.ARRIVED, { actor: actorId, reason: '全部採購完成' });
+      if (bought) {
+        await transition(o.order_id, STATUS.BOUGHT, { actor: actorId, reason: '全部採購完成' });
+        await customerNotify.orderBought(o, { names: rows.map((r) => r.name) });
+      } else {
+        await transition(o.order_id, STATUS.ARRIVED, { actor: actorId, reason: '全部採購完成（028 未執行，沿用舊流程）' });
+      }
     }
   }
 }

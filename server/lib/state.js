@@ -3,7 +3,8 @@
  * Order state machine — 實際營運狀態（業主確認版）。
  *
  *   待確認 → 已報價 / 已取消
- *   已報價 → 已到貨 / 缺貨 / 已取消
+ *   已報價 → 已購買 / 已到貨 / 缺貨 / 已取消
+ *   已購買 → 已到貨 / 已取消        （028，2026-12-21：買齊了但還在日本）
  *   已到貨 → 已出貨
  *   已出貨 → 已送達
  *   已送達 / 缺貨 / 已取消 為終點
@@ -24,6 +25,7 @@ const audit = require('./audit');
 const STATUS = {
   PENDING: '待確認',
   QUOTED: '已報價',
+  BOUGHT: '已購買',
   ARRIVED: '已到貨',
   SHIPPED: '已出貨',
   DELIVERED: '已送達',
@@ -33,7 +35,9 @@ const STATUS = {
 
 const TRANSITIONS = {
   [STATUS.PENDING]: [STATUS.QUOTED, STATUS.CANCELLED],
-  [STATUS.QUOTED]: [STATUS.ARRIVED, STATUS.OUT_OF_STOCK, STATUS.CANCELLED],
+  // 已報價 → 已到貨 保留給 028 跑之前的舊流程，和出貨申請「拆單先寄」。
+  [STATUS.QUOTED]: [STATUS.BOUGHT, STATUS.ARRIVED, STATUS.OUT_OF_STOCK, STATUS.CANCELLED],
+  [STATUS.BOUGHT]: [STATUS.ARRIVED, STATUS.CANCELLED],
   [STATUS.ARRIVED]: [STATUS.SHIPPED],
   [STATUS.SHIPPED]: [STATUS.DELIVERED],
   [STATUS.DELIVERED]: [],

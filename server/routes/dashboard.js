@@ -10,7 +10,7 @@ const money = require('../lib/money');
 
 const ntw = (n) => 'NT$' + Number(n).toLocaleString('zh-TW', { maximumFractionDigits: 0 });
 const err = (code, message, status = 400) => Object.assign(new Error(message), { code, status });
-const ACTIVE = [STATUS.PENDING, STATUS.QUOTED, STATUS.ARRIVED, STATUS.SHIPPED, STATUS.DELIVERED];
+const ACTIVE = [STATUS.PENDING, STATUS.QUOTED, STATUS.BOUGHT, STATUS.ARRIVED, STATUS.SHIPPED, STATUS.DELIVERED];
 
 // F-22 營運儀表板
 get('/api/v1/dashboard/summary', async ({ actor, query }) => {
@@ -69,6 +69,9 @@ get('/api/v1/dashboard/summary', async ({ actor, query }) => {
   }
   const unpaidCount = orders.filter((o) => !o.paid && o.status === STATUS.PENDING).length;
   if (unpaidCount) todo.push({ urgency: 2, kind: 'unpaid', title: `${unpaidCount} 張訂單待收款`, body: `未收款 ${ntw(unpaid)}`, link: '#/orders?status=待確認' });
+  // 028：買齊了、還在日本的單。回台後到訂單管理按「這一團已到台灣」。
+  const boughtCount = orders.filter((o) => o.status === STATUS.BOUGHT).length;
+  if (boughtCount) todo.push({ urgency: 3, kind: 'bought', title: `${boughtCount} 張訂單已購買，等回台灣`, body: '東西到台灣後按「這一團已到台灣」', link: '#/orders?status=' + encodeURIComponent('已購買') });
   const toShip = orders.filter((o) => o.status === STATUS.ARRIVED).length;
   if (toShip) todo.push({ urgency: 3, kind: 'to_ship', title: `${toShip} 張訂單待出貨`, body: '可列印標籤後掃碼核對', link: '#/packing' });
   if (uncostedRevenue > 0) todo.push({ urgency: 4, kind: 'uncosted', title: '尚有品項未登錄成本', body: `對應營收 ${ntw(uncostedRevenue)} 未計入毛利`, link: '#/board' });
@@ -132,6 +135,7 @@ get('/api/v1/dashboard/summary', async ({ actor, query }) => {
   const counts = await db.one(
     `SELECT count(*) FILTER (WHERE NOT paid AND status NOT IN ('缺貨','已取消')) AS unpaid,
             count(*) FILTER (WHERE status IN ('待確認','已報價')) AS to_buy,
+            count(*) FILTER (WHERE status = '已購買') AS bought,
             count(*) FILTER (WHERE status = '已到貨') AS to_ship,
             count(*) FILTER (WHERE status = '已出貨') AS shipping,
             count(*) FILTER (WHERE status = '已送達') AS done,
@@ -236,11 +240,11 @@ post('/api/v1/settings/batch', async ({ actor, body }) => {
 async function overviewNumbers(batch, batchRow, actor) {
   const deadlineDays = parseInt(await db.setting('payment_deadline_days', '2'), 10) || 2;
   const o = await db.one(
-    `SELECT count(*) FILTER (WHERE status IN ('待確認','已報價','已到貨','已出貨') AND batch = ?) AS active,
+    `SELECT count(*) FILTER (WHERE status IN ('待確認','已報價','已購買','已到貨','已出貨') AND batch = ?) AS active,
             count(*) FILTER (WHERE status = '已到貨') AS to_ship,
             count(*) FILTER (WHERE status = '待確認') AS pending,
             count(*) FILTER (WHERE status = '缺貨') AS oos,
-            count(*) FILTER (WHERE status = '已報價' AND batch = ?) AS quoted_in_batch
+            count(*) FILTER (WHERE status IN ('已報價','已購買') AND batch = ?) AS quoted_in_batch
        FROM orders`, batch || '', batch || '');
   const shippedRecent = Number((await db.one(
     `SELECT count(DISTINCT o.order_id) AS n FROM orders o JOIN shipments s ON s.order_id = o.order_id

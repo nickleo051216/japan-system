@@ -461,3 +461,10 @@ details.listing[open] > summary h2::before { content: '▾ '; }
 .claim-id { font-size: 10px; opacity: .6; }
 .rcp-fig { margin: 0; display: grid; gap: 2px; justify-items: center; }
 .rcp-fig figcaption { font-size: 11px; color: var(--ink-soft); white-space: nowrap; }
+
+/* 2026-12-21（028）訂單明細進度條：待確認 → 已報價 → 已購買 → 已到貨 → 已出貨 → 已送達 */
+.order-steps { list-style: none; display: flex; gap: 4px; padding: 0; margin: 0 0 12px; overflow-x: auto; }
+.order-steps li { flex: 1 0 auto; text-align: center; font-size: 12px; padding: 5px 8px; border-radius: 999px;
+  background: #fbfbf7; border: 1px solid var(--line); color: var(--muted, #888); white-space: nowrap; }
+.order-steps li.done { background: var(--green-bg); border-color: #c6e2d0; color: var(--green); }
+.order-steps li.now { background: var(--amber-bg); border-color: #ecd8ae; color: var(--amber); font-weight: 700; }

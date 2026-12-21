@@ -713,7 +713,7 @@ async function generateStatements(by, lineUserId = null) {
     const orders = await db.all(
       `SELECT order_id, line_user_id, total_twd FROM orders
         WHERE statement_id IS NULL AND payment_status <> '已核對'
-          AND status IN ('已報價','已到貨','已出貨','已送達')
+          AND status IN ('已報價','已購買','已到貨','已出貨','已送達')
           AND (?::text IS NULL OR line_user_id = ?)
         ORDER BY line_user_id, order_id FOR UPDATE`,
       lineUserId, lineUserId);

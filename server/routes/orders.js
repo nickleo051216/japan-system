@@ -272,6 +272,60 @@ post('/api/v1/orders/transition', async ({ actor, body }) => {
   return ok({ order_id: result.order_id, status: result.status });
 });
 
+/**
+ * 2026-12-21（028）：已購買 → 已到貨。東西回到台灣時，店主或小幫手按「標記已到貨」（單張）
+ * 或「這一團已到台灣」（整團 batch）。只動「已購買」的單；已經到貨以後的、還沒買齊的都跳過，
+ * 回傳 skipped 說明原因。每一張都走 transition()（稽核、狀態紀錄），再發到貨通知。
+ * dry_run: true 只回傳會被標記的單，不動資料（後台按之前確認件數用）。
+ */
+const AFTER_ARRIVED = [STATUS.ARRIVED, STATUS.SHIPPED, STATUS.DELIVERED];
+post('/api/v1/orders/mark-arrived', async ({ actor, body }) => {
+  auth.requireCap(actor, 'order.write');
+  const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 200) : null;
+  const ids = Array.isArray(body.order_ids) ? [...new Set(body.order_ids.map(String).filter(Boolean))] : [];
+  const batch = typeof body.batch === 'string' && body.batch.trim() ? body.batch.trim() : null;
+  if (!ids.length && !batch) throw err('BAD_REQUEST', '請指定訂單（order_ids）或團別（batch）');
+  if (ids.length > 200) throw err('TOO_MANY', '一次最多 200 張訂單');
+
+  const skipped = [];
+  let targets;
+  if (ids.length) {
+    const rows = await db.all(`SELECT * FROM orders WHERE order_id IN (${ids.map(() => '?').join(',')})`, ...ids);
+    const byId = new Map(rows.map((o) => [o.order_id, o]));
+    targets = [];
+    for (const id of ids) {
+      const o = byId.get(id);
+      if (!o) skipped.push({ order_id: id, code: 'ORDER_NOT_FOUND', reason: '查無此訂單' });
+      else if (batch && o.batch !== batch) skipped.push({ order_id: id, code: 'OTHER_BATCH', reason: `不是 ${batch} 這一團` });
+      else if (AFTER_ARRIVED.includes(o.status)) skipped.push({ order_id: id, code: 'ALREADY_ARRIVED', reason: `已經是「${o.status}」` });
+      else if (o.status !== STATUS.BOUGHT) skipped.push({ order_id: id, code: 'NOT_BOUGHT', reason: `狀態是「${o.status}」，還沒買齊` });
+      else targets.push(o);
+    }
+  } else {
+    targets = await db.all('SELECT * FROM orders WHERE batch = ? AND status = ? ORDER BY created_at, order_id', batch, STATUS.BOUGHT);
+  }
+
+  if (body.dry_run) {
+    return ok({ dry_run: true, batch, order_ids: targets.map((o) => o.order_id), count: targets.length, skipped });
+  }
+
+  const arrived = [];
+  for (const o of targets) {
+    try {
+      await transition(o.order_id, STATUS.ARRIVED, { actor: actor.line_user_id, reason: reason || (batch && !ids.length ? `整團到台灣（${batch}）` : '標記已到貨') });
+      arrived.push(o.order_id);
+      await customerNotify.orderArrived(o);
+    } catch (e) {
+      // 兩個人同時按：另一邊已經轉走了，這張就算跳過，不讓整批失敗。
+      if (e.code !== 'ILLEGAL_TRANSITION') throw e;
+      skipped.push({ order_id: o.order_id, code: 'ALREADY_ARRIVED', reason: '剛剛已經被標記過了' });
+    }
+  }
+  await audit.record({ actor: actor.line_user_id, action: 'order.mark_arrived', target: batch || arrived.join(',') || null,
+    detail: { batch, order_ids: ids.length ? ids : undefined, arrived, skipped, reason }, result: skipped.length ? 'warn' : 'ok' });
+  return ok({ arrived, count: arrived.length, skipped });
+});
+
 // F-06 付款對帳
 get('/api/v1/payments/candidates', async ({ actor, query }) => {
   auth.requireCap(actor, 'payment.reconcile');

@@ -23,4 +23,13 @@ async function hasColumn(table, column) {
   return false;
 }
 
-module.exports = { hasColumn };
+/**
+ * 028（2026-12-21）：「已購買」訂單階段跑了沒有。看 order_status_rules 有沒有「已報價 → 已購買」。
+ * 沒跑之前，採買完成照舊直接轉「已到貨」（舊行為），不然 Postgres 的 check 會擋下來。
+ * 不快取：只有「一張單的品項全部買齊」那一刻才問，一次很小的查詢。
+ */
+async function hasBoughtStage() {
+  return !!(await db.one("SELECT 1 AS ok FROM order_status_rules WHERE from_status = '已報價' AND to_status = '已購買'"));
+}
+
+module.exports = { hasColumn, hasBoughtStage };

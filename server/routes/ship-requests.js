@@ -37,7 +37,7 @@ const checkoutPrefs = require('../lib/checkout-prefs');
 const { bget, bpost, err, num } = require('./buyer');
 const { shipOrder } = require('./orders');
 
-const MERGEABLE = [STATUS.QUOTED, STATUS.ARRIVED];
+const MERGEABLE = [STATUS.QUOTED, STATUS.BOUGHT, STATUS.ARRIVED];
 const MAX_MERGE = 10;
 const KIND_ZH = { merge: '併單', split: '拆單' };
 const STATUS_ZH = { pending: '審核中', approved: '已核准', rejected: '未核准', cancelled: '已取消' };
@@ -108,7 +108,8 @@ async function checkSplit(user, orderId, itemIds) {
   if (o.ship_group_id) throw err('ALREADY_GROUPED', `${o.order_id} 已經在出貨單 ${o.ship_group_id} 裡了`, 409);
   if (o.status !== STATUS.QUOTED) {
     throw err('NOT_SPLITTABLE', o.status === STATUS.ARRIVED
-      ? '這張訂單已經全部到貨，不用拆，直接等出貨就好' : `這張訂單是「${o.status}」，不能拆單`, 409);
+      ? '這張訂單已經全部到貨，不用拆，直接等出貨就好'
+      : o.status === STATUS.BOUGHT ? '這張訂單的商品都買到了，回台後會一起寄，不用拆' : `這張訂單是「${o.status}」，不能拆單`, 409);
   }
   const items = await db.all('SELECT * FROM order_items WHERE order_id = ? ORDER BY item_id', o.order_id);
   const arrived = items.filter((i) => i.item_status === '已到貨');

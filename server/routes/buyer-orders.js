@@ -225,7 +225,7 @@ bget('/api/v1/statements/list', async ({ me }) => {
   const unbilled = await db.one(
     `SELECT count(*) AS count, coalesce(sum(total_twd), 0) AS amount FROM orders
       WHERE line_user_id = ? AND statement_id IS NULL
-        AND status IN ('已報價','已到貨','已出貨','已送達')`, me.line_user_id);
+        AND status IN ('已報價','已購買','已到貨','已出貨','已送達')`, me.line_user_id);
   return ok({
     statements: withOrders,
     unbilled: { count: unbilled.count, amount: num(unbilled.amount) || 0 },
