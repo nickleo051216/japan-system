@@ -343,6 +343,10 @@ async function query(creds, allPayLogisticsId) {
  * 用一筆不存在的物流單號問綠界，看金鑰對不對。
  * 回 { ok: true|false|null, message }：null = 判斷不出來（照樣存，但標「未驗證」）。
  */
+// 2026-12-29（總指揮實測 stage）：綠界拿不存在的物流單號去查，不管金鑰對錯一律回 HTTP 500，
+// 所以查詢常常判斷不出來。判斷不出來時講白話，第一次建寄件單成功（回傳的檢查碼也驗過）時再自動標成已驗證。
+const VERIFY_LATER = '綠界目前無法用查詢驗證金鑰，第一次建立寄件單時會自動確認';
+
 async function verifyCredentials(creds) {
   let text;
   try {
@@ -350,7 +354,8 @@ async function verifyCredentials(creds) {
     params.CheckMacValue = checkMac(params, creds.hashKey, creds.hashIv);
     text = String(await postForm(creds.env, PATHS.query, params, { timeout: 8000 }));
   } catch (e) {
-    return { ok: null, message: e.message };
+    if (e.code === 'LOGISTICS_UNREACHABLE') return { ok: null, message: '暫時連不上綠界物流，金鑰先存起來，第一次建立寄件單時會自動確認' };
+    return { ok: null, message: VERIFY_LATER };            // HTTP 500 之類
   }
   const data = parseEncoded(text);
   if (data.CheckMacValue) {
@@ -361,7 +366,26 @@ async function verifyCredentials(creds) {
   const msg = String(data.RtnMsg || data.ErrorMessage || text).slice(0, 100);
   if (/CheckMacValue|檢查碼/i.test(msg)) return { ok: false, message: 'HashKey 或 HashIV 不正確（綠界：檢查碼驗證失敗）' };
   if (/MerchantID|特店/i.test(msg)) return { ok: false, message: `特店編號不正確或沒有開通物流（綠界：${msg}）` };
-  return { ok: null, message: msg ? `綠界回：${msg}（看起來金鑰可以用，第一次建寄件單時會再確認）` : '綠界沒有說金鑰錯（第一次建寄件單時會再確認）' };
+  return { ok: null, message: VERIFY_LATER };             // 查無此單之類：看不出金鑰對錯
+}
+
+/**
+ * 建寄件單之後回寫金鑰的驗證結果（只對物流自己填的那組；沿用金流的不動）：
+ *   成功而且回傳的檢查碼驗過 → 已驗證；綠界說檢查碼錯 → 驗證失敗。其他失敗（門市、收件人）跟金鑰無關，不動。
+ */
+async function markVerified(creds, result) {
+  if (!creds || creds.source !== 'logistics') return;
+  let ok = null;
+  let msg = null;
+  if (result.ok) { ok = true; msg = '第一次建立寄件單成功，金鑰已確認'; }
+  else if (result.suspicious || /CheckMacValue|檢查碼/i.test(String(result.message || ''))) {
+    ok = false; msg = 'HashKey 或 HashIV 不正確（建立寄件單時綠界說檢查碼驗證失敗）';
+  }
+  if (ok === null) return;
+  await db.run(
+    `UPDATE logistics_credentials SET verify_ok = ?, verify_msg = ?, verified_at = now()
+      WHERE env = ? AND merchant_id = ? AND (verify_ok IS DISTINCT FROM ? OR verify_msg IS DISTINCT FROM ?)`,
+    ok, msg, creds.env, creds.merchantId, ok, msg).catch((e) => console.warn('[logistics] 金鑰驗證結果寫不進去：', e.message));
 }
 
 // ---- 列印 --------------------------------------------------------------------
@@ -470,6 +494,6 @@ module.exports = {
   parseEncoded, newTradeNo, replyUrl, MAP_REPLY_PATH, STATUS_REPLY_PATH,
   MAP_TTL_MS, mapSig, mapSigOk, RETURN_TO, returnUrl, returnUrlAllowed, failMsg, mapForm,
   NAME_RULE, nameOk, cellOk,
-  create, query, verifyCredentials, printForms,
+  create, query, verifyCredentials, markVerified, VERIFY_LATER, printForms,
   CODE_MAP, categorize, exceptionLabel, RANK, BUYER_STATUS, STATUS_ZH, ENDED_MSG, endedBrand,
 };

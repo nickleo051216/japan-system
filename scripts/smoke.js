@@ -3896,8 +3896,10 @@ const login = async (id) =>
     // ---- 金鑰 ----
     const badKey = (await api('POST', '/api/v1/settings/logistics/credentials', { token: owner,
       body: { env: 'stage', merchant_id: LGK.merchant, hash_key: 'wrongKeyWrong0001', hash_iv: LGK.iv } })).json;
-    check('物流金鑰錯 → 422 LOGISTICS_VERIFY_FAILED、不存', badKey.error?.code === 'LOGISTICS_VERIFY_FAILED'
-      && !(await sqlq('SELECT 1 FROM logistics_credentials')).length, badKey.error);
+    // 2026-12-29：綠界查不存在的單一律 HTTP 500 → 看不出金鑰對錯：照樣存、標「還沒確認」、講白話（不出現 HTTP 500）
+    const badCred = badKey.data && badKey.data.credentials.stage;
+    check('查詢驗不了金鑰（綠界 HTTP 500）→ 照樣存、標未確認、訊息是白話', badKey.ok && badCred.source === 'logistics' && badCred.verify_ok === false
+      && badCred.verify_msg === '綠界目前無法用查詢驗證金鑰，第一次建立寄件單時會自動確認' && !/HTTP|500/.test(JSON.stringify(badKey)), badKey);
     const goodKey = await api('POST', '/api/v1/settings/logistics/credentials', { token: owner,
       body: { env: 'stage', merchant_id: LGK.merchant, hash_key: LGK.key, hash_iv: LGK.iv } });
     check('物流金鑰對 → 存進 Vault，畫面只看到末四碼', goodKey.status === 200 && goodKey.json.data.credentials.stage.source === 'logistics'
@@ -4016,7 +4018,24 @@ const login = async (id) =>
     check('沒付款 → UNPAID', unpaid.code === 'UNPAID', unpaid);
     await payOrder(wOrder.order_id);
     check('客人（買家）不能建寄件單', (await api('POST', '/api/v1/logistics/create', { token: buyer, body: { order_ids: [wOrder.order_id] } })).status === 403);
+    // 現在存的是錯的金鑰（上面那組）：建單時綠界說檢查碼錯 → 標成驗證失敗、訂單沒掛住
+    const credRow = async () => (await sqlq("SELECT verify_ok, verify_msg, verified_at FROM logistics_credentials WHERE env = 'stage'"))[0];
+    await api('POST', '/api/v1/settings/logistics/credentials', { token: owner,
+      body: { env: 'stage', merchant_id: LGK.merchant, hash_key: 'wrongKeyWrong0001', hash_iv: LGK.iv } });
+    const badCreate = (await LC([wOrder.order_id])).json.data.results[0];
+    const afterBad = await credRow();
+    check('錯的金鑰建單 → 綠界 CheckMacValue Error、金鑰標成驗證失敗、訂單可以重建', badCreate.ok === false && /CheckMacValue/.test(badCreate.message)
+      && afterBad.verify_ok === false && /檢查碼驗證失敗/.test(afterBad.verify_msg)
+      && (await sqlq('SELECT logistics_id FROM orders WHERE order_id = $1', [wOrder.order_id]))[0].logistics_id === null, { badCreate, afterBad });
+    await api('POST', '/api/v1/settings/logistics/credentials', { token: owner,
+      body: { env: 'stage', merchant_id: LGK.merchant, hash_key: LGK.key, hash_iv: LGK.iv } });
+    check('換回正確金鑰 → 先標未確認（查詢驗不了）', (await credRow()).verify_ok === false);
+    try { require('node:fs').unlinkSync(LG_LOG_FILE); } catch { /* 清掉錯誤金鑰那一次的紀錄 */ }
     const made = (await LC([wOrder.order_id], 'lg-create-1')).json.data;
+    const afterGood = await credRow();
+    const shownCred = (await api('GET', '/api/v1/settings/logistics', { token: owner })).json.data.credentials.stage;
+    check('第一次建單成功、回傳檢查碼也對 → 金鑰自動標成已驗證（後台顯示驗證通過）', afterGood.verify_ok === true && !!afterGood.verified_at
+      && shownCred.verify_ok === true && /第一次建立寄件單成功/.test(shownCred.verify_msg), { afterGood, shownCred });
     const r0 = made.results[0];
     check('建寄件單成功 → 綠界物流單號、寄件代碼＋驗證碼（7-11）', made.created === 1 && r0.ok && /^\d+$/.test(r0.allpay_logistics_id)
       && /^C\d{9}$/.test(r0.cvs_payment_no) && /^\d{4}$/.test(r0.cvs_validation_no) && r0.brand === '7-11', made);
