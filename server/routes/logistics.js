@@ -342,6 +342,7 @@ async function createOne(unit, s, creds, actor) {
   } catch (e) {
     r = { ok: false, message: e.message, code: e.code };
   }
+  await lg.markVerified(creds, r);
   if (!r.ok) {
     await db.tx(async () => {
       await db.run("UPDATE logistics_shipments SET status = 'failed', error_code = ?, error_msg = ?, updated_at = now() WHERE logistics_id = ?",

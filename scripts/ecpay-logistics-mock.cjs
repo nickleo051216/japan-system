@@ -8,6 +8,7 @@
  *   - 檢查碼（MD5）不對 → 「0|CheckMacValue Error」（Create）／ RtnMsg=CheckMacValue Error（Query）
  *   - Create：ReceiverStoreID = 999999 → 「0|門市已關轉，請重新選擇門市」（測建單失敗）
  *             其他 → 「1|AllPayLogisticsID=…&CVSPaymentNo=…&CVSValidationNo=…&RtnCode=300…&CheckMacValue=…」
+ *   - Query：AllPayLogisticsID = 1（後台驗金鑰用的不存在單號）→ HTTP 500（綠界 stage 實測，2026-12-29：金鑰對錯都一樣）
  *   - Query：狀態代碼從 LOGISTICS_MOCK_STATE 這個 JSON 檔讀（{ "<AllPayLogisticsID>": "2067" }），
  *            沒有就回 300；回應都簽好 CheckMacValue
  *   - 特店編號 9999999 → 連線失敗
@@ -34,6 +35,7 @@ globalThis.fetch = async (url, opts = {}) => {
   if (p.MerchantID === '9999999') throw new TypeError('fetch failed');
   const shop = SHOPS[p.MerchantID];
   const isCreate = String(url).endsWith(lg.PATHS.create);
+  if (!isCreate && p.AllPayLogisticsID === '1') return new Response('Internal Server Error', { status: 500 });
   if (process.env.LOGISTICS_MOCK_LOG && isCreate) {
     try { fs.appendFileSync(process.env.LOGISTICS_MOCK_LOG, JSON.stringify(p) + '\n'); } catch { /* 測試用 */ }
   }
